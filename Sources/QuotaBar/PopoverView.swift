@@ -250,6 +250,11 @@ struct PopoverView: View {
                             .font(.system(size: 11.5))
                             .toggleStyle(.switch)
                             .controlSize(.small)
+
+                        Toggle("Menu bar reset countdowns", isOn: $store.settings.showResetCountdownInMenuBar)
+                            .font(.system(size: 11.5))
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 

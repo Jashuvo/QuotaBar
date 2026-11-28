@@ -152,6 +152,24 @@ struct QuotaWindow: Codable, Equatable, Identifiable, Sendable {
             return "\(max(1, minutes))m · \(tf.string(from: resetsAt))"
         }
     }
+
+    /// Ultra-compact countdown for the menu bar (e.g. "42m", "1h29m", "5d").
+    func shortMenuBarCountdown(now: Date = Date()) -> String? {
+        guard let resetsAt else { return nil }
+        let interval = resetsAt.timeIntervalSince(now)
+        if interval <= 0 { return "now" }
+        let totalMinutes = Int(interval / 60)
+        let days = totalMinutes / (60 * 24)
+        let hours = (totalMinutes % (60 * 24)) / 60
+        let minutes = totalMinutes % 60
+        if days > 0 {
+            return "\(days)d"
+        } else if hours > 0 {
+            return minutes > 0 ? "\(hours)h\(minutes)m" : "\(hours)h"
+        } else {
+            return "\(max(1, minutes))m"
+        }
+    }
 }
 
 enum UsageLevel: String, Codable, Sendable {
@@ -257,6 +275,19 @@ struct ProviderSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    /// Compact reset countdown for the limiting window (or soonest active reset).
+    func limitingResetCountdown(now: Date = Date()) -> String? {
+        let p = primaryWindow?.effectiveUsedPercent(now: now) ?? -1
+        let s = secondaryWindow?.effectiveUsedPercent(now: now) ?? -1
+        if s > p, let sec = secondaryWindow?.shortMenuBarCountdown(now: now) {
+            return sec
+        }
+        if let pri = primaryWindow?.shortMenuBarCountdown(now: now) {
+            return pri
+        }
+        return secondaryWindow?.shortMenuBarCountdown(now: now)
+    }
+
     var cleanedPlanLabel: String? {
         guard let raw = planLabel?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nil
@@ -345,9 +376,24 @@ struct AppSettings: Codable, Equatable {
     var refreshIntervalSeconds: Int = 180
     var displayMode: MenuBarDisplayMode = .swissNative
     var showRemainingInsteadOfUsed: Bool = true
+    var showResetCountdownInMenuBar: Bool = true
     var notificationsEnabled: Bool = true
     var compactCards: Bool = false
     var claudeSource: ClaudeSourcePreference = .auto
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabledProviders = try c.decodeIfPresent(Set<ProviderID>.self, forKey: .enabledProviders) ?? Set(ProviderID.allCases)
+        refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 180
+        displayMode = try c.decodeIfPresent(MenuBarDisplayMode.self, forKey: .displayMode) ?? .swissNative
+        showRemainingInsteadOfUsed = try c.decodeIfPresent(Bool.self, forKey: .showRemainingInsteadOfUsed) ?? true
+        showResetCountdownInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showResetCountdownInMenuBar) ?? true
+        notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
+        compactCards = try c.decodeIfPresent(Bool.self, forKey: .compactCards) ?? false
+        claudeSource = try c.decodeIfPresent(ClaudeSourcePreference.self, forKey: .claudeSource) ?? .auto
+    }
 
     static let storageKey = "QuotaBar.AppSettings.v4"
 

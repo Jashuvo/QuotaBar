@@ -1,14 +1,15 @@
 import AppKit
 import Foundation
 
-/// Swiss Monochrome & Stats-Stacked macOS Menu Bar renderer designed to blend
-/// seamlessly alongside native Apple Control Center icons and utilities like Stats.
+/// Swiss Monochrome & Stats-Stacked macOS Menu Bar renderer with glanceable
+/// amber/red warning icon states and inline reset countdowns.
 enum MenuBarLabelRenderer {
     private struct ItemData {
         let provider: ProviderID
         let primaryUsed: Double?
         let secondaryUsed: Double?
         let bottleneckUsed: Double?
+        let countdown: String?
         let isStale: Bool
     }
 
@@ -25,6 +26,7 @@ enum MenuBarLabelRenderer {
                 primaryUsed: snap?.primaryWindow?.effectiveUsedPercent(now: now),
                 secondaryUsed: snap?.secondaryWindow?.effectiveUsedPercent(now: now),
                 bottleneckUsed: snap?.bottleneckPercent(now: now),
+                countdown: store.settings.showResetCountdownInMenuBar ? snap?.limitingResetCountdown(now: now) : nil,
                 isStale: snap?.isCachedStale ?? false
             )
         }
@@ -68,6 +70,7 @@ enum MenuBarLabelRenderer {
 
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let fg: NSColor = isDark ? NSColor.white.withAlphaComponent(0.94) : NSColor.black.withAlphaComponent(0.88)
+        let fgSecondary: NSColor = isDark ? NSColor.white.withAlphaComponent(0.58) : NSColor.black.withAlphaComponent(0.54)
         let fgMuted: NSColor = isDark ? NSColor.white.withAlphaComponent(0.36) : NSColor.black.withAlphaComponent(0.32)
         let track: NSColor = isDark ? NSColor.white.withAlphaComponent(0.20) : NSColor.black.withAlphaComponent(0.16)
         let strokeColor: NSColor = isDark ? NSColor.white.withAlphaComponent(0.45) : NSColor.black.withAlphaComponent(0.38)
@@ -75,35 +78,42 @@ enum MenuBarLabelRenderer {
 
         let pctFont = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         let stackedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+        let countdownFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
+        let stackedCountdownFont = NSFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .medium)
 
         var widths: [CGFloat] = []
         var labels: [String?] = []
 
         for item in items {
+            let cdText = item.countdown
+            let cdW: CGFloat = cdText.map { ($0 as NSString).size(withAttributes: [.font: countdownFont]).width + 3.5 } ?? 0
+
             switch mode {
             case .statsStacked:
                 if let used = item.bottleneckUsed {
                     let val = showRemaining ? max(0, 100 - used) : used
                     let str = "\(Int(val.rounded()))%"
-                    let tw = (str as NSString).size(withAttributes: [.font: stackedFont]).width
-                    widths.append(max(20.0, tw + 2.0))
+                    let botW = (str as NSString).size(withAttributes: [.font: stackedFont]).width
+                    let topCdW: CGFloat = cdText.map { ($0 as NSString).size(withAttributes: [.font: stackedCountdownFont]).width + 2.5 } ?? 0
+                    let topW = 9.5 + topCdW
+                    widths.append(max(20.0, max(botW, topW) + 2.0))
                     labels.append(str)
                 } else {
                     widths.append(18.0)
                     labels.append("–")
                 }
             case .batteryCapsules:
-                widths.append(iconSize + iconGap + 21.0)
+                widths.append(iconSize + iconGap + 21.0 + cdW)
                 labels.append(nil)
             case .dualBars:
-                widths.append(iconSize + iconGap + 18.0)
+                widths.append(iconSize + iconGap + 18.0 + cdW)
                 labels.append(nil)
             case .swissNative, .highestOnly:
                 if let used = item.bottleneckUsed {
                     let val = showRemaining ? max(0, 100 - used) : used
                     let str = "\(Int(val.rounded()))%"
                     let tw = (str as NSString).size(withAttributes: [.font: pctFont]).width
-                    widths.append(iconSize + iconGap + tw)
+                    widths.append(iconSize + iconGap + tw + cdW)
                     labels.append(str)
                 } else {
                     widths.append(iconSize + 2.0)
@@ -126,22 +136,25 @@ enum MenuBarLabelRenderer {
                 let itemW = widths[idx]
                 let alpha: CGFloat = item.isStale ? 0.55 : 1.0
                 let hasData = item.bottleneckUsed != nil
+                let iconTint = iconTintColor(used: item.bottleneckUsed, hasData: hasData, fg: fg, fgMuted: fgMuted).withAlphaComponent(alpha)
+                let cdTint = countdownTintColor(used: item.bottleneckUsed, fallback: fgSecondary).withAlphaComponent(alpha)
 
                 if mode == .statsStacked {
-                    // Two-row Stats-style compact stack: crisp 9.5pt brand icon on top, bold 9.5pt % below
                     let miniIcon: CGFloat = 9.5
-                    let iconRect = NSRect(x: x + (itemW - miniIcon) / 2.0, y: 11.2, width: miniIcon, height: miniIcon)
-                    BrandIconDrawer.draw(item.provider, in: iconRect, color: (hasData ? fg : fgMuted).withAlphaComponent(alpha))
+                    let cdStr = item.countdown
+                    let cdAttrs: [NSAttributedString.Key: Any] = [
+                        .font: stackedCountdownFont,
+                        .foregroundColor: cdTint
+                    ]
+                    let cdW: CGFloat = cdStr.map { ($0 as NSString).size(withAttributes: cdAttrs).width } ?? 0
+                    let topTotalW = miniIcon + (cdW > 0 ? 2.5 + cdW : 0)
+                    let topStartX = x + (itemW - topTotalW) / 2.0
 
-                    if let used = item.bottleneckUsed, used >= 75 {
-                        let badgeColor = used >= 90 ? NSColor.systemRed : NSColor.systemOrange
-                        let dot = NSRect(x: iconRect.maxX - 1.2, y: iconRect.maxY - 2.6, width: 3.4, height: 3.4)
-                        badgeColor.withAlphaComponent(alpha).setFill()
-                        NSBezierPath(ovalIn: dot).fill()
-                    } else if !hasData {
-                        let dot = NSRect(x: iconRect.maxX - 1.2, y: iconRect.maxY - 2.6, width: 3.4, height: 3.4)
-                        NSColor.systemOrange.withAlphaComponent(0.85).setFill()
-                        NSBezierPath(ovalIn: dot).fill()
+                    let iconRect = NSRect(x: topStartX, y: 11.2, width: miniIcon, height: miniIcon)
+                    BrandIconDrawer.draw(item.provider, in: iconRect, color: iconTint)
+
+                    if let cdStr {
+                        (cdStr as NSString).draw(at: NSPoint(x: iconRect.maxX + 2.5, y: 11.0), withAttributes: cdAttrs)
                     }
 
                     if let str = labels[idx] {
@@ -154,20 +167,10 @@ enum MenuBarLabelRenderer {
                     }
                 } else {
                     let iconRect = NSRect(x: x, y: midY - iconSize / 2.0, width: iconSize, height: iconSize)
-                    BrandIconDrawer.draw(item.provider, in: iconRect, color: (hasData ? fg : fgMuted).withAlphaComponent(alpha))
-
-                    if let used = item.bottleneckUsed, used >= 75 {
-                        let badgeColor = used >= 90 ? NSColor.systemRed : NSColor.systemOrange
-                        let dot = NSRect(x: iconRect.maxX - 2.2, y: iconRect.maxY - 2.6, width: 3.8, height: 3.8)
-                        badgeColor.withAlphaComponent(alpha).setFill()
-                        NSBezierPath(ovalIn: dot).fill()
-                    } else if !hasData {
-                        let dot = NSRect(x: iconRect.maxX - 2.2, y: iconRect.maxY - 2.6, width: 3.8, height: 3.8)
-                        NSColor.systemOrange.withAlphaComponent(0.85).setFill()
-                        NSBezierPath(ovalIn: dot).fill()
-                    }
+                    BrandIconDrawer.draw(item.provider, in: iconRect, color: iconTint)
 
                     let contentX = x + iconSize + iconGap
+                    var afterContentX = contentX
 
                     switch mode {
                     case .batteryCapsules:
@@ -194,6 +197,7 @@ enum MenuBarLabelRenderer {
                                 NSBezierPath(roundedRect: fillRect, xRadius: 1.5, yRadius: 1.5).fill()
                             }
                         }
+                        afterContentX = contentX + 21.0
 
                     case .dualBars:
                         let barW: CGFloat = 18.0
@@ -201,6 +205,7 @@ enum MenuBarLabelRenderer {
                         let botRect = NSRect(x: contentX, y: midY - 4.2, width: barW, height: 2.6)
                         drawMiniBar(in: topRect, used: item.primaryUsed, showRemaining: showRemaining, neutral: fg, track: track, alpha: alpha)
                         drawMiniBar(in: botRect, used: item.secondaryUsed ?? item.primaryUsed, showRemaining: showRemaining, neutral: fg, track: track, alpha: alpha * 0.85)
+                        afterContentX = contentX + barW
 
                     case .swissNative, .highestOnly, .statsStacked:
                         if let str = labels[idx] {
@@ -210,7 +215,21 @@ enum MenuBarLabelRenderer {
                             ]
                             let tSize = (str as NSString).size(withAttributes: attrs)
                             (str as NSString).draw(at: NSPoint(x: contentX, y: midY - tSize.height / 2.0 - 0.3), withAttributes: attrs)
+                            afterContentX = contentX + tSize.width
                         }
+                    }
+
+                    // Draw compact reset countdown right next to each bar/percentage
+                    if let cdStr = item.countdown {
+                        let cdAttrs: [NSAttributedString.Key: Any] = [
+                            .font: countdownFont,
+                            .foregroundColor: cdTint
+                        ]
+                        let cdSize = (cdStr as NSString).size(withAttributes: cdAttrs)
+                        (cdStr as NSString).draw(
+                            at: NSPoint(x: afterContentX + 3.5, y: midY - cdSize.height / 2.0 - 0.2),
+                            withAttributes: cdAttrs
+                        )
                     }
                 }
 
@@ -256,9 +275,24 @@ enum MenuBarLabelRenderer {
         NSBezierPath(roundedRect: fillRect, xRadius: r, yRadius: r).fill()
     }
 
+    /// Turns the provider icon warm amber at 75%+ used and crisp red at 90%+ used.
+    private static func iconTintColor(used: Double?, hasData: Bool, fg: NSColor, fgMuted: NSColor) -> NSColor {
+        guard hasData, let used else { return fgMuted }
+        if used >= 90 { return NSColor(red: 1.0, green: 0.34, blue: 0.32, alpha: 1.0) }
+        if used >= 75 { return NSColor(red: 0.99, green: 0.68, blue: 0.16, alpha: 1.0) }
+        return fg
+    }
+
+    private static func countdownTintColor(used: Double?, fallback: NSColor) -> NSColor {
+        guard let used else { return fallback }
+        if used >= 90 { return NSColor(red: 1.0, green: 0.44, blue: 0.42, alpha: 0.92) }
+        if used >= 75 { return NSColor(red: 0.99, green: 0.72, blue: 0.24, alpha: 0.92) }
+        return fallback
+    }
+
     private static func statusFillColor(used: Double, neutral: NSColor) -> NSColor {
-        if used >= 90 { return NSColor.systemRed }
-        if used >= 75 { return NSColor.systemOrange }
+        if used >= 90 { return NSColor(red: 1.0, green: 0.34, blue: 0.32, alpha: 1.0) }
+        if used >= 75 { return NSColor(red: 0.99, green: 0.68, blue: 0.16, alpha: 1.0) }
         return neutral
     }
 }

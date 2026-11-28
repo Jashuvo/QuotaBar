@@ -1,0 +1,23 @@
+# Build & Packaging
+.build/
+dist/
+*.app/
+*.dmg
+*.zip
+*.icns
+
+# macOS & Editor Metadata
+.DS_Store
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# Local Secrets / Caches (never commit)
+.env
+*.json.bak
+*.sqlite
+*.vscdb
+last_snapshots.json
+history.json
+claude_accounts.json

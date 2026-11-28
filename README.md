@@ -1,21 +1,45 @@
+<div align="center">
+
 # QuotaBar
 
-A lightweight native macOS menu bar app (SwiftUI + AppKit, macOS 13+) that monitors your **Claude**, **Antigravity**, and **Codex** usage quotas and reset countdowns in one place.
+**Live AI usage limits and reset countdowns in your macOS menu bar.**
 
-## Features
+Track **Claude**, **Antigravity**, and **Codex** at a glance — native SwiftUI + AppKit, zero Electron, 100% local.
 
-- **Live Menu Bar Readout**: Displays compact usage percentages for all three providers side-by-side (`C 42% · A 18% · X 65%`), highest usage only, or icon-only mode.
-- **5-Hour & Weekly Progress Bars**: Color-coded gauges (green, orange at 75%+, red at 90%+) with live reset countdowns.
-- **Resilient Local Data Sources**:
-  - **Claude**: Reads your Claude Code OAuth token from macOS Keychain (`Claude Code-credentials`), `~/.claude/.credentials.json`, or `CLAUDE_CODE_OAUTH_TOKEN`, and queries Anthropic's OAuth usage endpoint (`https://api.anthropic.com/api/oauth/usage`).
-  - **Antigravity**: Auto-discovers running Antigravity Desktop App / IDE / `agy` local language servers (`RetrieveUserQuotaSummary` with `GetUserStatus` fallback), plus `agy` Keychain fallback to Cloud Code quota summary.
-  - **Codex**: Connects to `codex app-server` over JSON-RPC (`account/read` + `account/rateLimits/read`), with automatic fallback to `~/.codex/auth.json` + ChatGPT `wham/usage`.
-- **Privacy-First**: Runs 100% locally on your Mac with no third-party servers or analytics.
-- **Built-in Controls**: Toggle providers, switch between Used % and Remaining %, configure refresh interval (1m / 3m / 5m / 15m / Manual), copy a plain-text summary, and enable Launch at Login.
+`macOS 13+` · `Native Swift` · `100% Local` · `MIT License`
 
-## Build & Install (macOS 13+)
+<br />
 
-Requires Xcode Command Line Tools (`xcode-select --install`). Zero external packages or runtimes needed.
+![QuotaBar Overview](screenshots/overview.jpg)
+
+</div>
+
+## Highlights
+
+- **Menu Bar at a Glance** — Choose from **Stats Stacked**, **Swiss Monochrome**, **Battery Capsules**, **Dual Bars**, or **Most Used Only** styles.
+- **Desktop-First & Multi-Account** — Reads active sessions directly from **Claude Desktop**, **Antigravity (`agy`)**, and **Codex**, with automatic multi-account detection.
+- **Bottleneck-Aware Fuel Gauges** — Surfaces your true remaining capacity across both 5-hour and weekly windows so a maxed weekly quota never hides behind a fresh session.
+- **Usage Trends & Export** — Interactive 5H / 7D scrubbing chart, per-provider summary cards, CSV export, and reset alerts (80%, 95%, and quota reset).
+- **Floating Mini-HUD** — Detach an always-on-top glass HUD (`⌘P`) or toggle QuotaBar from anywhere (`⌘⇧U`).
+
+## More Views
+
+| Usage Trends | Settings |
+| :---: | :---: |
+| ![QuotaBar Trends](screenshots/trends.jpg) | ![QuotaBar Settings](screenshots/settings.jpg) |
+| *5H / 7D interactive chart & CSV export* | *Providers, menu bar styles & alerts* |
+
+## Supported Providers
+
+| Provider | Connection | Windows |
+| :--- | :--- | :--- |
+| **Claude** | Claude Desktop active session + Claude Code CLI OAuth fallback | 5-Hour · Weekly |
+| **Antigravity** | `agy` CLI, local language server discovery, and IDE/Keychain fallback | 5-Hour · Weekly |
+| **Codex** | `codex app-server` JSON-RPC + local Codex OAuth fallback | Session · Weekly |
+
+## Install
+
+Requires macOS 13+ and Xcode Command Line Tools (`xcode-select --install`). Zero external dependencies.
 
 ```bash
 git clone https://github.com/Jashuvo/QuotaBar.git
@@ -24,23 +48,32 @@ chmod +x build_and_install.sh
 ./build_and_install.sh --install
 ```
 
-To build `dist/QuotaBar.app` without copying to `/Applications`:
+<details>
+<summary>Build without installing to /Applications</summary>
 
 ```bash
 ./build_and_install.sh
 open dist/QuotaBar.app
 ```
 
-## Keyboard Shortcuts
+</details>
 
-- `⌘⇧U` — Toggle QuotaBar popover from anywhere
-- `⌘R` — Refresh all providers
-- `⌘P` — Toggle detachable Floating Mini-HUD
-- `Esc` — Close popover
-- Right-click menu bar item — Instant menu for Refresh, Floating HUD, and Menu Bar Style (**Stats Stacked**, **Swiss Monochrome**, **Battery Capsules**, **Dual Bars**, **Most Used Only**)
+## Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `⌘⇧U` | Toggle QuotaBar popover from anywhere |
+| `⌘R` | Refresh all providers |
+| `⌘P` | Toggle detachable Floating Mini-HUD |
+| `Esc` | Close popover |
+| **Right-click menu bar** | Switch menu bar style, refresh, or open Floating HUD |
 
 ## Privacy
 
-- Runs 100% locally on your Mac with zero telemetry, analytics, or external servers.
-- Reuses your existing local Desktop or CLI sign-ins; credentials are never logged or exported.
-- Local usage history and cached percentages stay strictly in `~/Library/Application Support/QuotaBar/`.
+- **Zero telemetry** — No analytics, tracking, or external servers.
+- **Local sessions only** — Reuses your existing Desktop/CLI sign-ins; credentials are never logged or exported.
+- **On-device history** — Usage history stays strictly in your local macOS Application Support folder.
+
+## License
+
+Released under the [MIT License](LICENSE).

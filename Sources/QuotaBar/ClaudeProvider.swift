@@ -324,7 +324,9 @@ struct ClaudeProvider: Sendable {
     private static func extractPercent(from dict: [String: Any]) -> Double? {
         for key in ["utilization", "used_percent", "usedPercent", "percent_used", "percentUsed"] {
             if let value = dict[key] as? Double {
-                return value <= 1.0 && value > 0 && key == "utilization" ? value * 100.0 : value
+                // Anthropic returns `utilization` on a 0...100 scale (so 1.0 == 1%, not 100%).
+                // Only convert strictly fractional ratios (0 < value < 1.0).
+                return (value > 0 && value < 1.0 && key == "utilization") ? value * 100.0 : value
             }
             if let intVal = dict[key] as? Int {
                 return Double(intVal)

@@ -111,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func currentPopoverSize() -> NSSize {
         let count = max(1, store.settings.enabledProviders.count)
         let width: CGFloat = count >= 3 ? 588 : (count == 2 ? 472 : 360)
-        return NSSize(width: width, height: 444)
+        return NSSize(width: width, height: 464)
     }
 
     func applicationWillTerminate(_ notification: Notification) {

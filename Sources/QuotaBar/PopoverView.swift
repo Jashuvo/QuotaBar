@@ -46,7 +46,7 @@ struct PopoverView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
         }
-        .frame(width: targetWidth, height: 444)
+        .frame(width: targetWidth, height: 464)
         .background(Color.clear)
     }
 
@@ -154,9 +154,17 @@ struct PopoverView: View {
                         snapshot: store.snapshots[id],
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
                         isBestNow: best == id,
-                        otherClaudeAccounts: id == .claude ? store.claudeAccounts.filter {
-                            $0.email.lowercased() != (store.snapshots[.claude]?.accountLabel ?? "").lowercased()
-                        } : [],
+                        otherClaudeAccounts: id == .claude ? {
+                            let activeEmail = (store.snapshots[.claude]?.cleanedAccountLabel ?? store.snapshots[.claude]?.accountLabel ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                                .lowercased()
+                            var seen = Set<String>()
+                            return store.claudeAccounts.filter { acc in
+                                let email = acc.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                guard !email.isEmpty, email != activeEmail, !activeEmail.contains(email) else { return false }
+                                return seen.insert(email).inserted
+                            }
+                        }() : [],
                         showRemaining: store.settings.showRemainingInsteadOfUsed,
                         isRefreshing: store.isRefreshing,
                         now: now,
@@ -399,7 +407,7 @@ private struct ProviderBentoColumn: View {
     @State private var copiedCLI = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: showAccounts ? 7 : 10) {
             // Identity Row
             HStack(spacing: 7) {
                 BrandVectorIcon(provider: provider, size: 15, color: provider.accentColor)

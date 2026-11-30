@@ -17,15 +17,25 @@ struct ClaudeAccountRecord: Codable, Equatable, Identifiable, Sendable {
     let weeklyResetsAt: Date?
     let lastSeenAt: Date
 
+    var normalizedEmail: String {
+        var raw = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasSuffix("'s Organization") {
+            raw = String(raw.dropLast("'s Organization".count))
+        }
+        return raw.lowercased()
+    }
+
+    /// Returns the last observed 5h used %, or nil if its window has already passed since lastSeenAt (never fabricates 100% left).
     func effectiveFiveHourUsed(now: Date = Date()) -> Double? {
         guard let used = fiveHourUsed else { return nil }
-        if let reset = fiveHourResetsAt, reset <= now { return 0 }
+        if let reset = fiveHourResetsAt, reset <= now { return nil }
         return used
     }
 
+    /// Returns the last observed weekly used %, or nil if its window has already passed since lastSeenAt (never fabricates 100% left).
     func effectiveWeeklyUsed(now: Date = Date()) -> Double? {
         guard let used = weeklyUsed else { return nil }
-        if let reset = weeklyResetsAt, reset <= now { return 0 }
+        if let reset = weeklyResetsAt, reset <= now { return nil }
         return used
     }
 }
@@ -89,7 +99,8 @@ final class HistoryStore {
             }
         }
 
-        if snapshot.provider == .claude, let email = snapshot.accountLabel, !email.isEmpty {
+        if snapshot.provider == .claude, let email = snapshot.cleanedAccountLabel, !email.isEmpty {
+            let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let record = ClaudeAccountRecord(
                 email: email,
                 planLabel: snapshot.planLabel,
@@ -99,7 +110,7 @@ final class HistoryStore {
                 weeklyResetsAt: snapshot.secondaryWindow?.resetsAt,
                 lastSeenAt: now
             )
-            claudeAccounts.removeAll { $0.email.lowercased() == email.lowercased() }
+            claudeAccounts.removeAll { $0.normalizedEmail == normalized }
             claudeAccounts.insert(record, at: 0)
             if claudeAccounts.count > 8 {
                 claudeAccounts = Array(claudeAccounts.prefix(8))

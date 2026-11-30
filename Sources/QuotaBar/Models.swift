@@ -129,7 +129,7 @@ struct QuotaWindow: Codable, Equatable, Identifiable, Sendable {
         guard let resetsAt else { return nil }
         let interval = resetsAt.timeIntervalSince(now)
         if interval <= 0 {
-            return "Resetting"
+            return effectiveUsedPercent(now: now) > 0 ? "soon" : nil
         }
         let totalMinutes = Int(interval / 60)
         let days = totalMinutes / (60 * 24)
@@ -157,7 +157,9 @@ struct QuotaWindow: Codable, Equatable, Identifiable, Sendable {
     func shortMenuBarCountdown(now: Date = Date()) -> String? {
         guard let resetsAt else { return nil }
         let interval = resetsAt.timeIntervalSince(now)
-        if interval <= 0 { return "now" }
+        if interval <= 0 {
+            return effectiveUsedPercent(now: now) > 0 ? "soon" : nil
+        }
         let totalMinutes = Int(interval / 60)
         let days = totalMinutes / (60 * 24)
         let hours = (totalMinutes % (60 * 24)) / 60

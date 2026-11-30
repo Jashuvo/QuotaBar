@@ -155,14 +155,14 @@ struct PopoverView: View {
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
                         isBestNow: best == id,
                         otherClaudeAccounts: id == .claude ? {
-                            let activeEmail = (store.snapshots[.claude]?.cleanedAccountLabel ?? store.snapshots[.claude]?.accountLabel ?? "")
+                            let activeEmail = (store.snapshots[.claude]?.cleanedAccountLabel ?? "")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
                                 .lowercased()
                             var seen = Set<String>()
                             return store.claudeAccounts.filter { acc in
-                                let email = acc.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                                guard !email.isEmpty, email != activeEmail, !activeEmail.contains(email) else { return false }
-                                return seen.insert(email).inserted
+                                let norm = acc.normalizedEmail
+                                guard !norm.isEmpty, norm != activeEmail else { return false }
+                                return seen.insert(norm).inserted
                             }
                         }() : [],
                         showRemaining: store.settings.showRemainingInsteadOfUsed,

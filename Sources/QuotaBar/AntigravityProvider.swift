@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 
 private final class LocalhostTrustDelegate: NSObject, URLSessionDelegate {
@@ -37,19 +38,23 @@ struct AntigravityProvider: Sendable {
             }
         }
 
-        // 2. Primary: Running Antigravity Desktop App / agy Hub / IDE local language server
-        let candidates = await discoverLanguageServers(trace: &trace)
-        for candidate in candidates {
-            var ports = await listeningPorts(forPID: candidate.pid)
-            if let explicit = candidate.explicitPort, !ports.contains(explicit) {
-                ports.insert(explicit, at: 0)
-            }
-            trace.append("\(candidate.kind) (pid \(candidate.pid)): ports \(ports)")
-            for port in ports {
-                if let snap = await probeLanguageServer(port: port, csrfToken: candidate.csrfToken, sourceName: candidate.kind, trace: &trace) {
-                    return snap
+        // 2. Primary: Only spawn `ps` / `lsof` if Antigravity Desktop/IDE is actually running (0ms in-memory check)
+        if isAntigravityAppRunning() {
+            let candidates = await discoverLanguageServers(trace: &trace)
+            for candidate in candidates {
+                var ports = await listeningPorts(forPID: candidate.pid)
+                if let explicit = candidate.explicitPort, !ports.contains(explicit) {
+                    ports.insert(explicit, at: 0)
+                }
+                trace.append("\(candidate.kind) (pid \(candidate.pid)): ports \(ports)")
+                for port in ports {
+                    if let snap = await probeLanguageServer(port: port, csrfToken: candidate.csrfToken, sourceName: candidate.kind, trace: &trace) {
+                        return snap
+                    }
                 }
             }
+        } else {
+            trace.append("Antigravity Desktop not running; skipped ps/lsof probe")
         }
 
         // 3. Desktop App / IDE state.vscdb OAuth token -> Cloud Code quota summary
@@ -99,6 +104,14 @@ struct AntigravityProvider: Sendable {
             statusMessage: "Antigravity app or `agy` CLI not detected on this Mac.",
             diagnosticTrace: trace
         )
+    }
+
+    private func isAntigravityAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            let name = (app.localizedName ?? "").lowercased()
+            let bundle = (app.bundleIdentifier ?? "").lowercased()
+            return name.contains("antigravity") || bundle.contains("antigravity")
+        }
     }
 
     private func discoverLanguageServers(trace: inout [String]) async -> [LanguageServerCandidate] {

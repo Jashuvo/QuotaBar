@@ -381,8 +381,14 @@ enum DesktopStoreReader {
         var email = fallbackEmail
         var planLabel = "Claude"
 
-        if let orgsData = await claudeDesktopGet("https://claude.ai/api/organizations", sessionKey: session.sessionKey, trace: &trace, tag: "organizations"),
-           let orgs = try? JSONSerialization.jsonObject(with: orgsData) as? [[String: Any]] {
+        // Reuse cached org metadata for the same sessionKey (cuts Claude network requests in half!)
+        if let cached = cacheLock.withLock({ cachedOrgMeta[session.sessionKey] }) {
+            orgId = cached.orgId
+            email = cached.email ?? fallbackEmail
+            planLabel = cached.planLabel
+            trace.append("Claude Desktop: reused cached org metadata")
+        } else if let orgsData = await claudeDesktopGet("https://claude.ai/api/organizations", sessionKey: session.sessionKey, trace: &trace, tag: "organizations"),
+                  let orgs = try? JSONSerialization.jsonObject(with: orgsData) as? [[String: Any]] {
             let selected = orgs.first(where: { ($0["uuid"] as? String) == orgId }) ?? orgs.first
             if let selected {
                 orgId = (selected["uuid"] as? String) ?? orgId
@@ -399,6 +405,11 @@ enum DesktopStoreReader {
                         planLabel = "Claude Team"
                     }
                 }
+                if let resolvedOrgId = orgId, !resolvedOrgId.isEmpty {
+                    cacheLock.withLock {
+                        cachedOrgMeta[session.sessionKey] = (resolvedOrgId, email, planLabel)
+                    }
+                }
             }
         }
 
@@ -413,6 +424,8 @@ enum DesktopStoreReader {
             trace: &trace,
             tag: "usage"
         ) else {
+            // Invalidate cached org metadata if usage call fails (e.g. session rotated)
+            cacheLock.withLock { _ = cachedOrgMeta.removeValue(forKey: session.sessionKey) }
             return nil
         }
 

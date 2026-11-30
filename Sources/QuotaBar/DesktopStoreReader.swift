@@ -10,6 +10,12 @@ enum DesktopStoreReader {
         let lastActiveOrg: String?
     }
 
+    private static let cacheLock = NSLock()
+    private static var cachedAESKey: Data?
+    private static var cachedCookieMTime: Date?
+    private static var cachedSession: ClaudeDesktopSession?
+    private static var cachedOrgMeta: [String: (orgId: String, email: String?, planLabel: String)] = [:]
+
     static func readClaudeDesktopSession(trace: inout [String]) async -> ClaudeDesktopSession? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let cookiePaths = [
@@ -22,21 +28,41 @@ enum DesktopStoreReader {
             return nil
         }
 
-        // Fetch "Claude Safe Storage" password from macOS Keychain
-        let kc = await ShellRunner.run(
-            executablePath: "/usr/bin/security",
-            arguments: ["find-generic-password", "-s", "Claude Safe Storage", "-w"],
-            timeout: 5.0
-        )
-        guard kc.exitCode == 0 else {
-            trace.append("Claude Desktop: Keychain `Claude Safe Storage` exit \(kc.exitCode)")
-            return nil
+        // Fast path: reuse decrypted session if Cookies DB hasn't been modified (zero Keychain/PBKDF2/SQLite I/O!)
+        let attrs = try? FileManager.default.attributesOfItem(atPath: dbPath)
+        let mtime = attrs?[.modificationDate] as? Date
+        let cachedLookup: (session: ClaudeDesktopSession?, key: Data?) = cacheLock.withLock {
+            if let mtime, let prevMTime = cachedCookieMTime, mtime == prevMTime, let prevSession = cachedSession {
+                return (prevSession, cachedAESKey)
+            }
+            return (nil, cachedAESKey)
+        }
+        if let prevSession = cachedLookup.session {
+            trace.append("Claude Desktop: reused cached session")
+            return prevSession
         }
 
-        let safePassword = kc.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !safePassword.isEmpty, let aesKey = deriveChromiumKey(password: safePassword) else {
-            trace.append("Claude Desktop: failed to derive AES key")
-            return nil
+        // Fetch "Claude Safe Storage" password from macOS Keychain only once per app launch
+        let aesKey: Data
+        if let existingKey = cachedLookup.key {
+            aesKey = existingKey
+        } else {
+            let kc = await ShellRunner.run(
+                executablePath: "/usr/bin/security",
+                arguments: ["find-generic-password", "-s", "Claude Safe Storage", "-w"],
+                timeout: 5.0
+            )
+            guard kc.exitCode == 0 else {
+                trace.append("Claude Desktop: Keychain `Claude Safe Storage` exit \(kc.exitCode)")
+                return nil
+            }
+            let safePassword = kc.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !safePassword.isEmpty, let derived = deriveChromiumKey(password: safePassword) else {
+                trace.append("Claude Desktop: failed to derive AES key")
+                return nil
+            }
+            aesKey = derived
+            cacheLock.withLock { cachedAESKey = derived }
         }
 
         guard let rows = queryClaudeCookies(dbPath: dbPath) else {
@@ -71,8 +97,13 @@ enum DesktopStoreReader {
         }
 
         if let key = sessionKey, !key.isEmpty {
+            let session = ClaudeDesktopSession(sessionKey: key, lastActiveOrg: lastActiveOrg)
+            cacheLock.withLock {
+                cachedCookieMTime = mtime
+                cachedSession = session
+            }
             trace.append("Claude Desktop: decrypted sessionKey" + (lastActiveOrg != nil ? " + org" : ""))
-            return ClaudeDesktopSession(sessionKey: key, lastActiveOrg: lastActiveOrg)
+            return session
         }
 
         trace.append("Claude Desktop: no sessionKey cookie found (sign in to Claude app)")

@@ -4,9 +4,12 @@ import SwiftUI
 
 @main
 struct QuotaBarMain {
+    private static var retainedDelegate: AppDelegate?
+
     static func main() {
         let app = NSApplication.shared
         let delegate = AppDelegate()
+        retainedDelegate = delegate
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         app.run()
@@ -14,10 +17,10 @@ struct QuotaBarMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
-    private var hostingController: NSHostingController<PopoverView>!
+    private var hostingController: NSHostingController<PopoverView>?
     private var store: UsageStore!
     private var hudController: FloatingHUDController!
     private var cancellables = Set<AnyCancellable>()
@@ -25,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var localKeyMonitor: Any?
     private var appearanceObservation: NSKeyValueObservation?
     private var hotKey: GlobalHotKey?
+    private var menuBarMinuteTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         store = UsageStore()
@@ -45,37 +49,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        let initialSize = currentPopoverSize()
-        hostingController = NSHostingController(
-            rootView: PopoverView(store: store, onToggleHUD: { [weak self] in
-                self?.hudController.toggle()
-            })
-        )
-        hostingController.preferredContentSize = initialSize
-        hostingController.view.wantsLayer = true
-        hostingController.view.layer?.backgroundColor = NSColor.clear.cgColor
-
+        // Keep popover lightweight: SwiftUI view is only mounted while popover is visible
         popover = NSPopover()
-        popover.contentSize = initialSize
         popover.behavior = .transient
         popover.animates = true
-        popover.contentViewController = hostingController
+        popover.delegate = self
 
         store.$snapshots
-            .combineLatest(store.$settings, store.$isRefreshing)
+            .combineLatest(store.$settings)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _, _, _ in
+            .sink { [weak self] _, _ in
                 guard let self else { return }
                 if let button = self.statusItem.button {
                     MenuBarLabelRenderer.update(button: button, store: self.store)
                 }
-                let newSize = self.currentPopoverSize()
-                if self.popover.contentSize != newSize {
-                    self.popover.contentSize = newSize
-                    self.hostingController.preferredContentSize = newSize
+                if self.popover.isShown {
+                    let newSize = self.currentPopoverSize()
+                    if self.popover.contentSize != newSize {
+                        self.popover.contentSize = newSize
+                        self.hostingController?.preferredContentSize = newSize
+                    }
                 }
             }
             .store(in: &cancellables)
+
+        // Low-power 60s timer with generous tolerance to keep menu bar countdowns fresh
+        let t = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let btn = self.statusItem.button else { return }
+                MenuBarLabelRenderer.update(button: btn, store: self.store)
+            }
+        }
+        t.tolerance = 15.0
+        menuBarMinuteTimer = t
 
         hotKey = GlobalHotKey { [weak self] in
             Task { @MainActor [weak self] in
@@ -97,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if event.modifierFlags.contains(.command) {
                 let key = event.charactersIgnoringModifiers?.lowercased()
                 if key == "r" {
-                    self.store.refreshNow()
+                    self.store.refreshNow(forceAll: true)
                     return nil
                 } else if key == "p" {
                     self.hudController.toggle()
@@ -106,6 +112,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return event
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        // Unmount SwiftUI hierarchy completely when hidden so zero TimelineViews/animations run
+        popover.contentViewController = nil
+        hostingController = nil
     }
 
     private func currentPopoverSize() -> NSSize {
@@ -118,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
         appearanceObservation?.invalidate()
+        menuBarMinuteTimer?.invalidate()
         hotKey = nil
     }
 
@@ -171,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func menuRefresh() {
-        store.refreshNow()
+        store.refreshNow(forceAll: true)
     }
 
     @objc private func menuToggleHUD() {
@@ -194,13 +207,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if popover.isShown {
             popover.performClose(sender)
         } else {
-            popover.contentSize = currentPopoverSize()
-            hostingController.preferredContentSize = currentPopoverSize()
+            let size = currentPopoverSize()
+            let hc = NSHostingController(
+                rootView: PopoverView(store: store, onToggleHUD: { [weak self] in
+                    self?.hudController.toggle()
+                })
+            )
+            hc.preferredContentSize = size
+            hc.view.wantsLayer = true
+            hc.view.layer?.backgroundColor = NSColor.clear.cgColor
+            hostingController = hc
+            popover.contentViewController = hc
+            popover.contentSize = size
+
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeFirstResponder(nil)
             NSApp.activate(ignoringOtherApps: true)
-            if let last = store.lastRefreshDate, Date().timeIntervalSince(last) > 45 {
-                store.refreshNow()
+            if let last = store.lastRefreshDate, Date().timeIntervalSince(last) > 60 {
+                store.refreshNow(forceAll: true)
             }
         }
     }

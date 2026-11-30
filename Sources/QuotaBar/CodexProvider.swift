@@ -6,15 +6,7 @@ struct CodexProvider: Sendable {
     func fetch() async -> ProviderSnapshot {
         var trace: [String] = []
 
-        if let codexPath = ShellRunner.findExecutable(named: "codex", envOverrideKey: "CODEX_PATH") {
-            trace.append("Found codex CLI at \(codexPath)")
-            if let rpcSnapshot = await fetchViaAppServer(codexPath: codexPath, trace: &trace) {
-                return rpcSnapshot
-            }
-        } else {
-            trace.append("codex binary not found on PATH")
-        }
-
+        // Fast path: lightweight local ~/.codex/auth.json -> single HTTPS GET (zero subprocesses!)
         if let auth = readLocalCodexAuth() {
             trace.append("Found ~/.codex/auth.json")
             if let apiSnapshot = await fetchViaWhamAPI(
@@ -25,6 +17,16 @@ struct CodexProvider: Sendable {
             ) {
                 return apiSnapshot
             }
+        }
+
+        // Fallback: codex app-server JSON-RPC only when local OAuth API isn't available
+        if let codexPath = ShellRunner.findExecutable(named: "codex", envOverrideKey: "CODEX_PATH") {
+            trace.append("Found codex CLI at \(codexPath)")
+            if let rpcSnapshot = await fetchViaAppServer(codexPath: codexPath, trace: &trace) {
+                return rpcSnapshot
+            }
+        } else {
+            trace.append("codex binary not found on PATH")
         }
 
         if ShellRunner.findExecutable(named: "codex", envOverrideKey: "CODEX_PATH") != nil {

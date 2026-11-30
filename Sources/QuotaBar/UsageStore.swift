@@ -12,9 +12,11 @@ final class UsageStore: ObservableObject {
             if settings.notificationsEnabled {
                 notifications.requestAuthorizationIfNeeded()
             }
-            restartTimer()
+            if oldValue.refreshIntervalSeconds != settings.refreshIntervalSeconds {
+                restartTimer()
+            }
             if oldValue.claudeSource != settings.claudeSource {
-                refreshNow()
+                refreshNow(forceAll: true)
             }
         }
     }
@@ -30,6 +32,8 @@ final class UsageStore: ObservableObject {
     private let codexProvider = CodexProvider()
     private var refreshTimer: Timer?
     private var activeTask: Task<Void, Never>?
+    private var isDisplayAsleep: Bool = false
+    private var lastHeavyAntigravityPoll: Date = .distantPast
 
     private static var cacheURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -40,6 +44,8 @@ final class UsageStore: ObservableObject {
     }
 
     private var wakeObserver: NSObjectProtocol?
+    private var screenSleepObserver: NSObjectProtocol?
+    private var screenWakeObserver: NSObjectProtocol?
 
     init() {
         self.settings = AppSettings.load()
@@ -48,28 +54,37 @@ final class UsageStore: ObservableObject {
         if settings.notificationsEnabled {
             notifications.requestAuthorizationIfNeeded()
         }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
+
+        let nc = NSWorkspace.shared.notificationCenter
+        screenSleepObserver = nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.isDisplayAsleep = true }
+        }
+        screenWakeObserver = nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in
+                self?.isDisplayAsleep = false
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self?.refreshNow()
+                self?.refreshNow(forceAll: true)
             }
         }
+        wakeObserver = nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.isDisplayAsleep = false
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                self?.refreshNow(forceAll: true)
+            }
+        }
+
         restartTimer()
-        refreshNow()
+        refreshNow(forceAll: true)
     }
 
     deinit {
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-        }
+        let nc = NSWorkspace.shared.notificationCenter
+        if let wakeObserver { nc.removeObserver(wakeObserver) }
+        if let screenSleepObserver { nc.removeObserver(screenSleepObserver) }
+        if let screenWakeObserver { nc.removeObserver(screenWakeObserver) }
     }
 
-    /// Recommends which enabled, healthy provider currently has the most usable headroom.
-    /// Uses the true bottleneck (`min(5h headroom, weekly headroom)`) so a 100%-weekly provider is never recommended.
     var bestProviderNow: ProviderID? {
         let now = Date()
         let candidates = ProviderID.allCases
@@ -85,7 +100,6 @@ final class UsageStore: ObservableObject {
         return candidates.max(by: { $0.1 < $1.1 })?.0
     }
 
-    /// Soonest upcoming reset across all enabled providers
     var nextResetSummary: (provider: ProviderID, label: String, date: Date)? {
         let now = Date()
         var best: (ProviderID, String, Date)?
@@ -101,7 +115,6 @@ final class UsageStore: ObservableObject {
         return best
     }
 
-    /// Multi-line tooltip for hovering over the macOS menu bar item
     var menuBarTooltip: String {
         let now = Date()
         var lines: [String] = ["QuotaBar — Click or press ⌘⇧U"]
@@ -132,10 +145,23 @@ final class UsageStore: ObservableObject {
         return history.claudeAccounts
     }
 
-    func refreshNow() {
+    func refreshNow(forceAll: Bool = true) {
+        if !forceAll && isDisplayAsleep { return }
         activeTask?.cancel()
         let enabled = settings.enabledProviders
         let claudePref = settings.claudeSource
+
+        // Throttle heavy `agy` CLI subprocess spawning in background polls to at most every 5 min
+        let now = Date()
+        let shouldPollAntigravity = enabled.contains(.antigravity) && (
+            forceAll ||
+            snapshots[.antigravity] == nil ||
+            now.timeIntervalSince(lastHeavyAntigravityPoll) >= 300.0
+        )
+        if shouldPollAntigravity {
+            lastHeavyAntigravityPoll = now
+        }
+
         isRefreshing = true
 
         activeTask = Task { [claudeProvider, antigravityProvider, codexProvider] in
@@ -145,7 +171,7 @@ final class UsageStore: ObservableObject {
                 if enabled.contains(.claude) {
                     group.addTask { (.claude, await claudeProvider.fetch(sourcePreference: claudePref)) }
                 }
-                if enabled.contains(.antigravity) {
+                if shouldPollAntigravity {
                     group.addTask { (.antigravity, await antigravityProvider.fetch()) }
                 }
                 if enabled.contains(.codex) {
@@ -194,7 +220,7 @@ final class UsageStore: ObservableObject {
             }
         } else {
             settings.enabledProviders.insert(id)
-            refreshNow()
+            refreshNow(forceAll: true)
         }
     }
 
@@ -284,10 +310,14 @@ final class UsageStore: ObservableObject {
         refreshTimer = nil
         guard settings.refreshIntervalSeconds > 0 else { return }
 
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(settings.refreshIntervalSeconds), repeats: true) { [weak self] _ in
+        let interval = TimeInterval(settings.refreshIntervalSeconds)
+        let t = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshNow()
+                self?.refreshNow(forceAll: false)
             }
         }
+        // Coalesce timer wakeups so macOS App Nap & efficiency cores can sleep
+        t.tolerance = max(10.0, interval * 0.25)
+        refreshTimer = t
     }
 }

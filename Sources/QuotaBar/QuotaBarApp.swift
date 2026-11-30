@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var globalMouseMonitor: Any?
     private var localKeyMonitor: Any?
-    private var appearanceObservation: NSKeyValueObservation?
+    private var themeObserver: NSObjectProtocol?
     private var hotKey: GlobalHotKey?
     private var menuBarMinuteTimer: Timer?
 
@@ -40,12 +40,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
             MenuBarLabelRenderer.update(button: button, store: store)
+        }
 
-            appearanceObservation = button.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in
-                    guard let self, let btn = self.statusItem.button else { return }
-                    MenuBarLabelRenderer.update(button: btn, store: self.store)
-                }
+        // Listen only to macOS Dark/Light theme changes (eliminates 99% CPU KVO feedback loop on statusItem.button)
+        themeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let btn = self.statusItem.button else { return }
+                MenuBarLabelRenderer.update(button: btn, store: self.store)
             }
         }
 
@@ -129,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if let globalMouseMonitor { NSEvent.removeMonitor(globalMouseMonitor) }
         if let localKeyMonitor { NSEvent.removeMonitor(localKeyMonitor) }
-        appearanceObservation?.invalidate()
+        if let themeObserver { DistributedNotificationCenter.default().removeObserver(themeObserver) }
         menuBarMinuteTimer?.invalidate()
         hotKey = nil
     }

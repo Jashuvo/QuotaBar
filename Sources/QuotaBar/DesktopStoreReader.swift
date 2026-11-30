@@ -28,9 +28,10 @@ enum DesktopStoreReader {
             return nil
         }
 
-        // Fast path: reuse decrypted session if Cookies DB hasn't been modified (zero Keychain/PBKDF2/SQLite I/O!)
-        let attrs = try? FileManager.default.attributesOfItem(atPath: dbPath)
-        let mtime = attrs?[.modificationDate] as? Date
+        // Fast path: check BOTH Cookies and Cookies-wal modification times so account switches are detected immediately
+        let mainMTime = (try? FileManager.default.attributesOfItem(atPath: dbPath))?[.modificationDate] as? Date
+        let walMTime = (try? FileManager.default.attributesOfItem(atPath: dbPath + "-wal"))?[.modificationDate] as? Date
+        let mtime = [mainMTime, walMTime].compactMap { $0 }.max()
         let cachedLookup: (session: ClaudeDesktopSession?, key: Data?) = cacheLock.withLock {
             if let mtime, let prevMTime = cachedCookieMTime, mtime == prevMTime, let prevSession = cachedSession {
                 return (prevSession, cachedAESKey)
@@ -113,10 +114,22 @@ enum DesktopStoreReader {
     private static func queryClaudeCookies(dbPath: String) -> [(name: String, value: String, encrypted: Data)]? {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("quotabar_claude_cookies_\(UUID().uuidString).sqlite")
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let tempWAL = URL(fileURLWithPath: tempURL.path + "-wal")
+        let tempSHM = URL(fileURLWithPath: tempURL.path + "-shm")
+        defer {
+            try? FileManager.default.removeItem(at: tempURL)
+            try? FileManager.default.removeItem(at: tempWAL)
+            try? FileManager.default.removeItem(at: tempSHM)
+        }
 
         do {
             try FileManager.default.copyItem(at: URL(fileURLWithPath: dbPath), to: tempURL)
+            if FileManager.default.fileExists(atPath: dbPath + "-wal") {
+                try? FileManager.default.copyItem(at: URL(fileURLWithPath: dbPath + "-wal"), to: tempWAL)
+            }
+            if FileManager.default.fileExists(atPath: dbPath + "-shm") {
+                try? FileManager.default.copyItem(at: URL(fileURLWithPath: dbPath + "-shm"), to: tempSHM)
+            }
         } catch {
             return nil
         }

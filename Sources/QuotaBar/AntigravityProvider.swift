@@ -52,18 +52,19 @@ struct AntigravityProvider: Sendable {
             }
         }
 
-        // 3. Official Antigravity CLI (`agy -p /usage --output-format json`) — fast & reliable when Desktop is closed
+        // 3. Desktop App / IDE state.vscdb OAuth token -> Cloud Code quota summary
+        // Checked BEFORE `agy` CLI so switching accounts in Antigravity Desktop reflects seamlessly!
+        if let stateToken = DesktopStoreReader.readAntigravityStateDBToken(trace: &trace) {
+            if let apiSnap = await fetchCloudCodeQuota(token: stateToken, sourceName: "Antigravity Desktop", trace: &trace) {
+                return apiSnap
+            }
+        }
+
+        // 4. Official Antigravity CLI (`agy -p /usage --output-format json`) — fallback when Desktop state DB isn't used
         if let agyPath = ShellRunner.findExecutable(named: "agy", envOverrideKey: "AGY_PATH") {
             trace.append("Found agy CLI at \(agyPath)")
             if let cliSnap = await fetchViaAgyCLI(agyPath: agyPath, trace: &trace) {
                 return cliSnap
-            }
-        }
-
-        // 4. Desktop App / IDE state.vscdb OAuth token -> Cloud Code quota summary
-        if let stateToken = DesktopStoreReader.readAntigravityStateDBToken(trace: &trace) {
-            if let apiSnap = await fetchCloudCodeQuota(token: stateToken, sourceName: "Antigravity Desktop", trace: &trace) {
-                return apiSnap
             }
         }
 

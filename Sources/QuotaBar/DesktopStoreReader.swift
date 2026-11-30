@@ -288,6 +288,43 @@ enum DesktopStoreReader {
         return nil
     }
 
+    /// Reads the active Google account email from Antigravity's local `state.vscdb` so the card displays who's signed in.
+    static func readAntigravityStateDBEmail() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "\(home)/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
+            "\(home)/Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"
+        ]
+        let keys = [
+            "antigravityAuthStatus",
+            "antigravityUnifiedStateSync.oauthToken",
+            "google.auth.email"
+        ]
+        let emailPattern = #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#
+        guard let regex = try? NSRegularExpression(pattern: emailPattern) else { return nil }
+
+        for dbPath in candidates where FileManager.default.fileExists(atPath: dbPath) {
+            for key in keys {
+                guard let raw = queryStateDBValue(dbPath: dbPath, key: key) else { continue }
+                var textsToScan = [raw]
+                if let d = Data(base64Encoded: raw.trimmingCharacters(in: .whitespacesAndNewlines), options: .ignoreUnknownCharacters) {
+                    textsToScan.append(printableASCII(from: d))
+                }
+                for txt in textsToScan {
+                    let range = NSRange(txt.startIndex..<txt.endIndex, in: txt)
+                    if let match = regex.firstMatch(in: txt, range: range),
+                       let r = Range(match.range, in: txt) {
+                        let email = String(txt[r])
+                        if !email.lowercased().hasSuffix(".gserviceaccount.com") {
+                            return email
+                        }
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     private static func queryStateDBValue(dbPath: String, key: String) -> String? {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("quotabar_ag_state_\(UUID().uuidString).vscdb")

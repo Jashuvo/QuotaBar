@@ -509,11 +509,13 @@ struct AntigravityProvider: Sendable {
             ?? (json["plan"] as? String)
             ?? "Antigravity"
 
+        let resolvedEmail = email ?? DesktopStoreReader.readAntigravityStateDBEmail()
+
         return ProviderSnapshot(
             provider: .antigravity,
             status: .ok,
             sourceName: sourceName,
-            accountLabel: email,
+            accountLabel: resolvedEmail,
             planLabel: plan,
             primaryWindow: primary,
             secondaryWindow: secondary,

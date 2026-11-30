@@ -34,6 +34,8 @@ final class UsageStore: ObservableObject {
     private var activeTask: Task<Void, Never>?
     private var isDisplayAsleep: Bool = false
     private var lastHeavyAntigravityPoll: Date = .distantPast
+    private var sessionWatcher: SessionWatcher?
+    private var lastWatcherRefresh: Date = .distantPast
 
     private static var cacheURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -74,11 +76,22 @@ final class UsageStore: ObservableObject {
             }
         }
 
+        sessionWatcher = SessionWatcher { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isDisplayAsleep else { return }
+                let now = Date()
+                guard now.timeIntervalSince(self.lastWatcherRefresh) >= 12.0 else { return }
+                self.lastWatcherRefresh = now
+                self.refreshNow(forceAll: true)
+            }
+        }
+
         restartTimer()
         refreshNow(forceAll: true)
     }
 
     deinit {
+        sessionWatcher?.stop()
         let nc = NSWorkspace.shared.notificationCenter
         if let wakeObserver { nc.removeObserver(wakeObserver) }
         if let screenSleepObserver { nc.removeObserver(screenSleepObserver) }

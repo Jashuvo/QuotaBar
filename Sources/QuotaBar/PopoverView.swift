@@ -68,9 +68,15 @@ struct PopoverView: View {
                             .font(.system(size: 9.5))
                             .foregroundStyle(.secondary)
                     } else if let last = store.lastRefreshDate {
-                        Text("\(last, style: .relative) ago")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.secondary)
+                        if Date().timeIntervalSince(last) < 10 {
+                            Text("Just now")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(last, style: .relative) ago")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -218,10 +224,8 @@ struct PopoverView: View {
                     }
                 }
 
-                Divider().opacity(0.22)
-
-                // Display & Behavior Grid
-                HStack(alignment: .top, spacing: 18) {
+                // Display & Behavior Liquid Glass Bento Cards (flush-right aligned switches)
+                HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("MENU BAR & GAUGES")
                             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
@@ -230,7 +234,7 @@ struct PopoverView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Menu bar style")
-                                .font(.system(size: 11))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                             Picker("Style", selection: $store.settings.displayMode) {
                                 ForEach(MenuBarDisplayMode.allCases) { mode in
@@ -243,7 +247,7 @@ struct PopoverView: View {
 
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Claude source")
-                                .font(.system(size: 11))
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                             Picker("Claude source", selection: $store.settings.claudeSource) {
                                 ForEach(ClaudeSourcePreference.allCases) { src in
@@ -254,17 +258,12 @@ struct PopoverView: View {
                             .pickerStyle(.menu)
                         }
 
-                        Toggle("Fuel gauge (Remaining %)", isOn: $store.settings.showRemainingInsteadOfUsed)
-                            .font(.system(size: 11.5))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-
-                        Toggle("Menu bar reset countdowns", isOn: $store.settings.showResetCountdownInMenuBar)
-                            .font(.system(size: 11.5))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                        alignedSettingToggle("Fuel gauge (Remaining %)", isOn: $store.settings.showRemainingInsteadOfUsed)
+                        alignedSettingToggle("Menu bar countdowns", isOn: $store.settings.showResetCountdownInMenuBar)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(settingsCardBackground)
 
                     VStack(alignment: .leading, spacing: 10) {
                         Text("ALERTS & SYSTEM")
@@ -273,7 +272,7 @@ struct PopoverView: View {
                             .foregroundStyle(.secondary)
 
                         HStack {
-                            Text("Refresh")
+                            Text("Refresh interval")
                                 .font(.system(size: 11.5))
                             Spacer()
                             Picker("Interval", selection: $store.settings.refreshIntervalSeconds) {
@@ -287,25 +286,41 @@ struct PopoverView: View {
                             .frame(width: 82)
                         }
 
-                        Toggle("Alerts (80%, 95%, Reset)", isOn: $store.settings.notificationsEnabled)
-                            .font(.system(size: 11.5))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-
-                        Toggle("Launch at Login", isOn: Binding(
+                        alignedSettingToggle("Alerts (80%, 95%, Reset)", isOn: $store.settings.notificationsEnabled)
+                        alignedSettingToggle("Launch at Login", isOn: Binding(
                             get: { store.launchAtLogin },
                             set: { store.setLaunchAtLogin($0) }
                         ))
-                        .font(.system(size: 11.5))
-                        .toggleStyle(.switch)
-                        .controlSize(.small)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(settingsCardBackground)
                 }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 6)
         }
+    }
+
+    private func alignedSettingToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 11.5))
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+
+    private var settingsCardBackground: some View {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.regularMaterial)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
+            )
     }
 
     // MARK: - Clean Unified Bottom Bar (No Heavy Buttons)

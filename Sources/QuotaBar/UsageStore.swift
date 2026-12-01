@@ -190,7 +190,7 @@ final class UsageStore: ObservableObject {
                     group.addTask { (.claude, await claudeProvider.fetch(sourcePreference: claudePref)) }
                 }
                 if shouldPollAntigravity {
-                    group.addTask { (.antigravity, await antigravityProvider.fetch()) }
+                    group.addTask { (.antigravity, await antigravityProvider.fetch(sourcePreference: claudePref)) }
                 }
                 if enabled.contains(.codex) {
                     group.addTask { (.codex, await codexProvider.fetch()) }

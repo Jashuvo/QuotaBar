@@ -367,8 +367,8 @@ enum ClaudeSourcePreference: String, CaseIterable, Identifiable, Codable, Sendab
     var title: String {
         switch self {
         case .auto: return "Auto (Desktop first)"
-        case .desktopOnly: return "Claude Desktop"
-        case .cliOnly: return "Claude Code CLI"
+        case .desktopOnly: return "Desktop App Only"
+        case .cliOnly: return "CLI Only"
         }
     }
 }

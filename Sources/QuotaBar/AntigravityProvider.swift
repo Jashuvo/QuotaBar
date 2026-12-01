@@ -26,7 +26,7 @@ struct AntigravityProvider: Sendable {
         let kind: String
     }
 
-    func fetch() async -> ProviderSnapshot {
+    func fetch(sourcePreference: ClaudeSourcePreference = .auto) async -> ProviderSnapshot {
         var trace: [String] = []
 
         // 1. Environment variable override
@@ -38,34 +38,36 @@ struct AntigravityProvider: Sendable {
             }
         }
 
-        // 2. Primary: Running Antigravity Desktop App / agy Hub / IDE local language server
-        let candidates = await discoverLanguageServers(trace: &trace)
-        for candidate in candidates {
-            var ports = await listeningPorts(forPID: candidate.pid)
-            if let explicit = candidate.explicitPort, !ports.contains(explicit) {
-                ports.insert(explicit, at: 0)
+        // 2. Desktop App / IDE language server + state.vscdb (unless CLI Only is chosen)
+        if sourcePreference == .auto || sourcePreference == .desktopOnly {
+            let candidates = await discoverLanguageServers(trace: &trace)
+            for candidate in candidates {
+                var ports = await listeningPorts(forPID: candidate.pid)
+                if let explicit = candidate.explicitPort, !ports.contains(explicit) {
+                    ports.insert(explicit, at: 0)
+                }
+                trace.append("\(candidate.kind) (pid \(candidate.pid)): ports \(ports)")
+                for port in ports {
+                    if let snap = await probeLanguageServer(port: port, csrfToken: candidate.csrfToken, sourceName: candidate.kind, trace: &trace) {
+                        return snap
+                    }
+                }
             }
-            trace.append("\(candidate.kind) (pid \(candidate.pid)): ports \(ports)")
-            for port in ports {
-                if let snap = await probeLanguageServer(port: port, csrfToken: candidate.csrfToken, sourceName: candidate.kind, trace: &trace) {
-                    return snap
+
+            if let stateToken = DesktopStoreReader.readAntigravityStateDBToken(trace: &trace) {
+                if let apiSnap = await fetchCloudCodeQuota(token: stateToken, sourceName: "Antigravity Desktop", trace: &trace) {
+                    return apiSnap
                 }
             }
         }
 
-        // 3. Desktop App / IDE state.vscdb OAuth token -> Cloud Code quota summary
-        // Checked BEFORE `agy` CLI so switching accounts in Antigravity Desktop reflects seamlessly!
-        if let stateToken = DesktopStoreReader.readAntigravityStateDBToken(trace: &trace) {
-            if let apiSnap = await fetchCloudCodeQuota(token: stateToken, sourceName: "Antigravity Desktop", trace: &trace) {
-                return apiSnap
-            }
-        }
-
-        // 4. Official Antigravity CLI (`agy -p /usage --output-format json`) — fallback when Desktop state DB isn't used
-        if let agyPath = ShellRunner.findExecutable(named: "agy", envOverrideKey: "AGY_PATH") {
-            trace.append("Found agy CLI at \(agyPath)")
-            if let cliSnap = await fetchViaAgyCLI(agyPath: agyPath, trace: &trace) {
-                return cliSnap
+        // 3. Official Antigravity CLI (`agy -p /usage --output-format json`)
+        if sourcePreference == .auto || sourcePreference == .cliOnly {
+            if let agyPath = ShellRunner.findExecutable(named: "agy", envOverrideKey: "AGY_PATH") {
+                trace.append("Found agy CLI at \(agyPath)")
+                if let cliSnap = await fetchViaAgyCLI(agyPath: agyPath, trace: &trace) {
+                    return cliSnap
+                }
             }
         }
 
@@ -274,19 +276,94 @@ struct AntigravityProvider: Sendable {
         }
 
         let trimmed = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let data = trimmed.data(using: .utf8),
-           let snap = Self.parseAntigravityPayload(data: data, sourceName: "agy CLI", trace: trace) {
-            return snap
+        var parsed: ProviderSnapshot?
+        if let data = trimmed.data(using: .utf8) {
+            parsed = Self.parseAntigravityPayload(data: data, sourceName: "agy CLI", trace: trace)
         }
-        if let start = trimmed.firstIndex(of: "{"), let end = trimmed.lastIndex(of: "}") {
+        if parsed == nil, let start = trimmed.firstIndex(of: "{"), let end = trimmed.lastIndex(of: "}") {
             let slice = String(trimmed[start...end])
-            if let data = slice.data(using: .utf8),
-               let snap = Self.parseAntigravityPayload(data: data, sourceName: "agy CLI", trace: trace) {
+            if let data = slice.data(using: .utf8) {
+                parsed = Self.parseAntigravityPayload(data: data, sourceName: "agy CLI", trace: trace)
+            }
+        }
+        if let snap = parsed {
+            if snap.cleanedAccountLabel != nil {
                 return snap
             }
+            if let cliEmail = await resolveAgyEmail(agyPath: agyPath, env: env) {
+                return ProviderSnapshot(
+                    provider: snap.provider,
+                    status: snap.status,
+                    sourceName: snap.sourceName,
+                    accountLabel: cliEmail,
+                    planLabel: snap.planLabel,
+                    primaryWindow: snap.primaryWindow,
+                    secondaryWindow: snap.secondaryWindow,
+                    extraWindows: snap.extraWindows,
+                    statusMessage: snap.statusMessage,
+                    diagnosticTrace: snap.diagnosticTrace,
+                    updatedAt: snap.updatedAt,
+                    isCachedStale: snap.isCachedStale
+                )
+            }
+            return snap
         }
         let preview = String(trimmed.prefix(160)).replacingOccurrences(of: "\n", with: " ")
         trace.append("agy JSON unrecognized: \(preview)")
+        return nil
+    }
+
+    private func resolveAgyEmail(agyPath: String, env: [String: String]) async -> String? {
+        let emailPattern = #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#
+        guard let regex = try? NSRegularExpression(pattern: emailPattern) else { return nil }
+
+        func findEmail(in text: String) -> String? {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, range: range) {
+                guard let r = Range(match.range, in: text) else { continue }
+                let email = String(text[r])
+                let lower = email.lowercased()
+                if !lower.hasSuffix(".gserviceaccount.com") && !lower.hasPrefix("noreply@") {
+                    return email
+                }
+            }
+            return nil
+        }
+
+        // 1. Try `agy auth status` (fast local check)
+        for args in [["auth", "status"], ["whoami"]] {
+            let res = await ShellRunner.run(executablePath: agyPath, arguments: args, timeout: 3.0, environment: env)
+            let combined = res.stdout + "\n" + res.stderr
+            if let email = findEmail(in: combined) {
+                return email
+            }
+        }
+
+        // 2. Check Keychain `gemini` / `antigravity` entry for email or JWT id_token email claim
+        for args in [
+            ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"],
+            ["find-generic-password", "-s", "antigravity-cli", "-w"],
+            ["find-generic-password", "-s", "agy", "-w"]
+        ] {
+            let res = await ShellRunner.run(executablePath: "/usr/bin/security", arguments: args, timeout: 2.5)
+            guard res.exitCode == 0 else { continue }
+            let decoded = DateParsing.decodePossibleHexUTF8(res.stdout)
+            if let email = findEmail(in: decoded) { return email }
+            if let data = decoded.data(using: .utf8),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let idToken = (json["id_token"] as? String) ?? ((json["token"] as? [String: Any])?["id_token"] as? String) {
+                let parts = idToken.split(separator: ".")
+                if parts.count >= 2 {
+                    var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                    while b64.count % 4 != 0 { b64.append("=") }
+                    if let payload = Data(base64Encoded: b64),
+                       let str = String(data: payload, encoding: .utf8),
+                       let email = findEmail(in: str) {
+                        return email
+                    }
+                }
+            }
+        }
         return nil
     }
 

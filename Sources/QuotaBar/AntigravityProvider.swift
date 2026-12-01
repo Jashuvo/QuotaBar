@@ -489,8 +489,15 @@ struct AntigravityProvider: Sendable {
             }
         }
 
-        let primary = fiveHourWindows.max(by: { $0.usedPercent < $1.usedPercent })
-        let secondary = weeklyWindows.max(by: { $0.usedPercent < $1.usedPercent })
+        // Prefer Antigravity's primary Gemini model group for the headline 5-Hour & Weekly gauges
+        // so a maxed secondary group (like Claude/GPT) never makes Gemini look 0% / Limit reached.
+        let geminiFiveHour = fiveHourWindows.filter { $0.label.lowercased().contains("gemini") }
+        let geminiWeekly = weeklyWindows.filter { $0.label.lowercased().contains("gemini") }
+
+        let primary = geminiFiveHour.max(by: { $0.usedPercent < $1.usedPercent })
+            ?? fiveHourWindows.max(by: { $0.usedPercent < $1.usedPercent })
+        let secondary = geminiWeekly.max(by: { $0.usedPercent < $1.usedPercent })
+            ?? weeklyWindows.max(by: { $0.usedPercent < $1.usedPercent })
         let extras = (fiveHourWindows + weeklyWindows).filter { $0 != primary && $0 != secondary }
 
         guard primary != nil || secondary != nil else { return nil }

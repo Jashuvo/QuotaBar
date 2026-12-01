@@ -288,9 +288,27 @@ enum DesktopStoreReader {
         return nil
     }
 
-    /// Reads the active Google account email from Antigravity's local `state.vscdb` so the card displays who's signed in.
+    /// Reads the active Google account email from ~/.gemini/google_accounts.json or Antigravity's `state.vscdb`.
     static func readAntigravityStateDBEmail() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
+
+        // 1. Check ~/.gemini/google_accounts.json (standard agy / gemini CLI active account file)
+        let cliAccountPaths = [
+            "\(home)/.gemini/google_accounts.json",
+            "\(home)/.gemini/antigravity/google_accounts.json",
+            "\(home)/.gemini/antigravity/account.json"
+        ]
+        for path in cliAccountPaths {
+            if let data = FileManager.default.contents(atPath: path),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let active = (json["active"] as? String) ?? (json["email"] as? String) ?? (json["account"] as? String),
+                   active.contains("@") {
+                    return active
+                }
+            }
+        }
+
+        // 2. Fallback to Antigravity Desktop / IDE state.vscdb
         let candidates = [
             "\(home)/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
             "\(home)/Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"

@@ -158,6 +158,11 @@ final class UsageStore: ObservableObject {
         return history.claudeAccounts
     }
 
+    func accounts(for provider: ProviderID) -> [ClaudeAccountRecord] {
+        _ = historyVersion
+        return history.accounts(for: provider)
+    }
+
     func refreshNow(forceAll: Bool = true) {
         if !forceAll && isDisplayAsleep { return }
         activeTask?.cancel()

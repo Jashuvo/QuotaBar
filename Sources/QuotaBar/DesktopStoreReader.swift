@@ -288,59 +288,116 @@ enum DesktopStoreReader {
         return nil
     }
 
-    /// Reads the active Google account email from ~/.gemini/google_accounts.json or Antigravity's `state.vscdb`.
+    /// Reads the active Google account email from ~/.gemini/*, Antigravity's `state.vscdb`,
+    /// or Google OAuth JWT `id_token` payloads so the Antigravity card always shows who's signed in.
     static func readAntigravityStateDBEmail() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-
-        // 1. Check ~/.gemini/google_accounts.json (standard agy / gemini CLI active account file)
-        let cliAccountPaths = [
-            "\(home)/.gemini/google_accounts.json",
-            "\(home)/.gemini/antigravity/google_accounts.json",
-            "\(home)/.gemini/antigravity/account.json"
-        ]
-        for path in cliAccountPaths {
-            if let data = FileManager.default.contents(atPath: path),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if let active = (json["active"] as? String) ?? (json["email"] as? String) ?? (json["account"] as? String),
-                   active.contains("@") {
-                    return active
-                }
-            }
-        }
-
-        // 2. Fallback to Antigravity Desktop / IDE state.vscdb
-        let candidates = [
-            "\(home)/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
-            "\(home)/Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"
-        ]
-        let keys = [
-            "antigravityAuthStatus",
-            "antigravityUnifiedStateSync.oauthToken",
-            "google.auth.email"
-        ]
         let emailPattern = #"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#
         guard let regex = try? NSRegularExpression(pattern: emailPattern) else { return nil }
 
-        for dbPath in candidates where FileManager.default.fileExists(atPath: dbPath) {
-            for key in keys {
-                guard let raw = queryStateDBValue(dbPath: dbPath, key: key) else { continue }
-                var textsToScan = [raw]
-                if let d = Data(base64Encoded: raw.trimmingCharacters(in: .whitespacesAndNewlines), options: .ignoreUnknownCharacters) {
-                    textsToScan.append(printableASCII(from: d))
+        func firstValidEmail(in text: String) -> String? {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            for match in regex.matches(in: text, range: range) {
+                guard let r = Range(match.range, in: text) else { continue }
+                let email = String(text[r])
+                let lower = email.lowercased()
+                if !lower.hasSuffix(".gserviceaccount.com") && !lower.hasPrefix("noreply@") && !lower.contains("example.com") {
+                    return email
                 }
-                for txt in textsToScan {
-                    let range = NSRange(txt.startIndex..<txt.endIndex, in: txt)
-                    if let match = regex.firstMatch(in: txt, range: range),
-                       let r = Range(match.range, in: txt) {
-                        let email = String(txt[r])
-                        if !email.lowercased().hasSuffix(".gserviceaccount.com") {
-                            return email
+            }
+            return nil
+        }
+
+        func extractEmailFromJSONOrJWT(_ data: Data) -> String? {
+            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                for key in ["active", "email", "userEmail", "user_email", "account", "login"] {
+                    if let val = json[key] as? String, let e = firstValidEmail(in: val) { return e }
+                }
+                if let idToken = (json["id_token"] as? String) ?? (json["idToken"] as? String) {
+                    let parts = idToken.split(separator: ".")
+                    if parts.count >= 2 {
+                        var b64 = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+                        while b64.count % 4 != 0 { b64.append("=") }
+                        if let payloadData = Data(base64Encoded: b64),
+                           let payloadStr = String(data: payloadData, encoding: .utf8),
+                           let e = firstValidEmail(in: payloadStr) {
+                            return e
                         }
                     }
                 }
             }
+            if let str = String(data: data, encoding: .utf8), let e = firstValidEmail(in: str) {
+                return e
+            }
+            return nil
+        }
+
+        // 1. Scan small JSON auth files in ~/.gemini and ~/.config/antigravity
+        let dirsToScan = [
+            "\(home)/.gemini",
+            "\(home)/.gemini/antigravity",
+            "\(home)/.config/antigravity",
+            "\(home)/.antigravity"
+        ]
+        for dir in dirsToScan {
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+                for file in files where file.hasSuffix(".json") {
+                    let path = "\(dir)/\(file)"
+                    let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+                    guard size > 0 && size < 131_072,
+                          let data = FileManager.default.contents(atPath: path) else { continue }
+                    if let e = extractEmailFromJSONOrJWT(data) {
+                        return e
+                    }
+                }
+            }
+        }
+
+        // 2. Query Antigravity Desktop / IDE state.vscdb across auth/account/email keys
+        let dbPaths = [
+            "\(home)/Library/Application Support/Antigravity/User/globalStorage/state.vscdb",
+            "\(home)/Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb"
+        ]
+        for dbPath in dbPaths where FileManager.default.fileExists(atPath: dbPath) {
+            for raw in queryStateDBAuthValues(dbPath: dbPath) {
+                if let e = firstValidEmail(in: raw) { return e }
+                if let d = Data(base64Encoded: raw.trimmingCharacters(in: .whitespacesAndNewlines), options: .ignoreUnknownCharacters),
+                   let e = firstValidEmail(in: printableASCII(from: d)) {
+                    return e
+                }
+            }
         }
         return nil
+    }
+
+    private static func queryStateDBAuthValues(dbPath: String) -> [String] {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quotabar_ag_auth_\(UUID().uuidString).vscdb")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        guard (try? FileManager.default.copyItem(at: URL(fileURLWithPath: dbPath), to: tempURL)) != nil else { return [] }
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(tempURL.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT value FROM ItemTable WHERE lower(key) LIKE '%auth%' OR lower(key) LIKE '%account%' OR lower(key) LIKE '%email%' OR lower(key) LIKE '%user%' LIMIT 30;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+
+        var out: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let cStr = sqlite3_column_text(stmt, 0) {
+                let s = String(cString: cStr)
+                if !s.isEmpty && s.count < 65_536 {
+                    out.append(s)
+                }
+            }
+        }
+        return out
     }
 
     private static func queryStateDBValue(dbPath: String, key: String) -> String? {

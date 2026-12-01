@@ -160,17 +160,17 @@ struct PopoverView: View {
                         snapshot: store.snapshots[id],
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
                         isBestNow: best == id,
-                        otherClaudeAccounts: id == .claude ? {
-                            let activeEmail = (store.snapshots[.claude]?.cleanedAccountLabel ?? "")
+                        otherClaudeAccounts: {
+                            let activeEmail = (store.snapshots[id]?.cleanedAccountLabel ?? "")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
                                 .lowercased()
                             var seen = Set<String>()
-                            return store.claudeAccounts.filter { acc in
+                            return store.accounts(for: id).filter { acc in
                                 let norm = acc.normalizedEmail
                                 guard !norm.isEmpty, norm != activeEmail else { return false }
                                 return seen.insert(norm).inserted
                             }
-                        }() : [],
+                        }(),
                         showRemaining: store.settings.showRemainingInsteadOfUsed,
                         isRefreshing: store.isRefreshing,
                         now: now,
@@ -246,10 +246,10 @@ struct PopoverView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Claude source")
+                            Text("Session source")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
-                            Picker("Claude source", selection: $store.settings.claudeSource) {
+                            Picker("Session source", selection: $store.settings.claudeSource) {
                                 ForEach(ClaudeSourcePreference.allCases) { src in
                                     Text(src.title).tag(src)
                                 }
@@ -258,7 +258,7 @@ struct PopoverView: View {
                             .pickerStyle(.menu)
                         }
 
-                        alignedSettingToggle("Fuel gauge (Remaining %)", isOn: $store.settings.showRemainingInsteadOfUsed)
+                        alignedSettingToggle("Remaining % (Fuel)", isOn: $store.settings.showRemainingInsteadOfUsed)
                         alignedSettingToggle("Menu bar countdowns", isOn: $store.settings.showResetCountdownInMenuBar)
                     }
                     .padding(12)
@@ -286,7 +286,7 @@ struct PopoverView: View {
                             .frame(width: 82)
                         }
 
-                        alignedSettingToggle("Alerts (80%, 95%, Reset)", isOn: $store.settings.notificationsEnabled)
+                        alignedSettingToggle("Limit & reset alerts", isOn: $store.settings.notificationsEnabled)
                         alignedSettingToggle("Launch at Login", isOn: Binding(
                             get: { store.launchAtLogin },
                             set: { store.setLaunchAtLogin($0) }

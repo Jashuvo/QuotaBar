@@ -58,6 +58,7 @@ final class HistoryStore {
 
     private(set) var samples: [ProviderID: [UsageSample]] = [:]
     private(set) var claudeAccounts: [ClaudeAccountRecord] = []
+    private(set) var accountsByProvider: [ProviderID: [ClaudeAccountRecord]] = [:]
 
     private static var appSupportDir: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -69,6 +70,7 @@ final class HistoryStore {
 
     private static var historyURL: URL { appSupportDir.appendingPathComponent("history.json") }
     private static var accountsURL: URL { appSupportDir.appendingPathComponent("claude_accounts.json") }
+    private static var allAccountsURL: URL { appSupportDir.appendingPathComponent("provider_accounts.json") }
 
     init() {
         load()
@@ -99,7 +101,7 @@ final class HistoryStore {
             }
         }
 
-        if snapshot.provider == .claude, let email = snapshot.cleanedAccountLabel, !email.isEmpty {
+        if let email = snapshot.cleanedAccountLabel, !email.isEmpty {
             let normalized = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let record = ClaudeAccountRecord(
                 email: email,
@@ -110,10 +112,13 @@ final class HistoryStore {
                 weeklyResetsAt: snapshot.secondaryWindow?.resetsAt,
                 lastSeenAt: now
             )
-            claudeAccounts.removeAll { $0.normalizedEmail == normalized }
-            claudeAccounts.insert(record, at: 0)
-            if claudeAccounts.count > 8 {
-                claudeAccounts = Array(claudeAccounts.prefix(8))
+            var list = accountsByProvider[snapshot.provider] ?? []
+            list.removeAll { $0.normalizedEmail == normalized }
+            list.insert(record, at: 0)
+            if list.count > 8 { list = Array(list.prefix(8)) }
+            accountsByProvider[snapshot.provider] = list
+            if snapshot.provider == .claude {
+                claudeAccounts = list
             }
             saveAccounts()
         }
@@ -170,10 +175,19 @@ final class HistoryStore {
            let decoded = try? JSONDecoder().decode([ProviderID: [UsageSample]].self, from: data) {
             self.samples = decoded
         }
-        if let data = try? Data(contentsOf: Self.accountsURL),
-           let decoded = try? JSONDecoder().decode([ClaudeAccountRecord].self, from: data) {
+        if let data = try? Data(contentsOf: Self.allAccountsURL),
+           let decoded = try? JSONDecoder().decode([ProviderID: [ClaudeAccountRecord]].self, from: data) {
+            self.accountsByProvider = decoded
+            self.claudeAccounts = decoded[.claude] ?? []
+        } else if let data = try? Data(contentsOf: Self.accountsURL),
+                  let decoded = try? JSONDecoder().decode([ClaudeAccountRecord].self, from: data) {
             self.claudeAccounts = decoded
+            self.accountsByProvider[.claude] = decoded
         }
+    }
+
+    func accounts(for provider: ProviderID) -> [ClaudeAccountRecord] {
+        accountsByProvider[provider] ?? []
     }
 
     private func saveHistory() {
@@ -183,6 +197,9 @@ final class HistoryStore {
     }
 
     private func saveAccounts() {
+        if let data = try? JSONEncoder().encode(accountsByProvider) {
+            try? data.write(to: Self.allAccountsURL, options: .atomic)
+        }
         if let data = try? JSONEncoder().encode(claudeAccounts) {
             try? data.write(to: Self.accountsURL, options: .atomic)
         }

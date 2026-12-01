@@ -159,6 +159,7 @@ struct PopoverView: View {
                         provider: id,
                         snapshot: store.snapshots[id],
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
+                        sparklineSamples: store.recentSamples(for: id, hours: 3.0),
                         isBestNow: best == id,
                         bestAlternative: (best != nil && best != id) ? best : nil,
                         otherClaudeAccounts: {
@@ -425,6 +426,7 @@ private struct ProviderBentoColumn: View {
     let provider: ProviderID
     let snapshot: ProviderSnapshot?
     let forecast: PaceForecast?
+    let sparklineSamples: [UsageSample]
     let isBestNow: Bool
     let bestAlternative: ProviderID?
     let otherClaudeAccounts: [ClaudeAccountRecord]

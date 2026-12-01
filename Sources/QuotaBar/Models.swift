@@ -125,6 +125,24 @@ struct QuotaWindow: Codable, Equatable, Identifiable, Sendable {
         return .normal
     }
 
+    /// Expected visual position (0...1) along the progress bar based on time elapsed in the window.
+    func paceMarkerFraction(showRemaining: Bool, now: Date = Date()) -> Double? {
+        guard let resetsAt else { return nil }
+        let remainingSec = resetsAt.timeIntervalSince(now)
+        guard remainingSec > 60 else { return nil }
+        let lower = label.lowercased()
+        let totalDuration: TimeInterval
+        if lower.contains("5-hour") || lower.contains("five") || remainingSec <= 5.5 * 3600 {
+            totalDuration = 5.0 * 3600.0
+        } else if lower.contains("week") || lower.contains("7") || remainingSec <= 7.5 * 86_400 {
+            totalDuration = 7.0 * 86_400.0
+        } else {
+            return nil
+        }
+        let timeLeftFrac = min(max(remainingSec / totalDuration, 0.02), 0.98)
+        return showRemaining ? timeLeftFrac : (1.0 - timeLeftFrac)
+    }
+
     func formattedResetCountdown(now: Date = Date()) -> String? {
         guard let resetsAt else { return nil }
         let interval = resetsAt.timeIntervalSince(now)
@@ -387,6 +405,22 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum PopoverTab: String, CaseIterable, Identifiable {
+    case overview = "Overview"
+    case trends = "Trends"
+    case settings = "Settings"
+
+    var id: String { rawValue }
+
+    var next: PopoverTab {
+        switch self {
+        case .overview: return .trends
+        case .trends: return .settings
+        case .settings: return .overview
+        }
+    }
+}
+
 enum MenuBarWindowPreference: String, CaseIterable, Identifiable, Codable, Sendable {
     case fiveHour = "five_hour"
     case weekly = "weekly"
@@ -399,6 +433,22 @@ enum MenuBarWindowPreference: String, CaseIterable, Identifiable, Codable, Senda
         case .fiveHour: return "5-Hour Session"
         case .weekly: return "Weekly Limit"
         case .bottleneck: return "Auto (Lowest)"
+        }
+    }
+
+    var shortBadge: String {
+        switch self {
+        case .fiveHour: return "5h"
+        case .weekly: return "7d"
+        case .bottleneck: return "Auto"
+        }
+    }
+
+    var next: MenuBarWindowPreference {
+        switch self {
+        case .fiveHour: return .weekly
+        case .weekly: return .bottleneck
+        case .bottleneck: return .fiveHour
         }
     }
 }

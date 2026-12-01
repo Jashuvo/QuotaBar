@@ -1,18 +1,9 @@
 import AppKit
 import SwiftUI
 
-private enum PopoverTab: String, CaseIterable, Identifiable {
-    case overview = "Overview"
-    case trends = "Trends"
-    case settings = "Settings"
-
-    var id: String { rawValue }
-}
-
 struct PopoverView: View {
     @ObservedObject var store: UsageStore
     var onToggleHUD: (() -> Void)? = nil
-    @State private var selectedTab: PopoverTab = .overview
     @State private var copiedFeedback: String?
     @State private var hudPinned = false
     @Namespace private var tabNamespace
@@ -28,7 +19,7 @@ struct PopoverView: View {
                 .padding(.bottom, 12)
 
             Group {
-                switch selectedTab {
+                switch store.selectedTab {
                 case .overview:
                     bentoOverview
                 case .trends:
@@ -46,8 +37,11 @@ struct PopoverView: View {
                 .padding(.horizontal, 18)
                 .padding(.vertical, 10)
         }
-        .frame(width: targetWidth, height: 464)
+        .frame(width: targetWidth, height: 468)
         .background(Color.clear)
+        .onChange(of: store.snapshotTriggerCount) { _ in
+            copyCleanSnapshotToClipboard()
+        }
     }
 
     // MARK: - Minimal Apple Control Center Top Bar
@@ -59,6 +53,7 @@ struct PopoverView: View {
                 Circle()
                     .fill(store.isRefreshing ? Color.blue : Color(red: 0.20, green: 0.80, blue: 0.50))
                     .frame(width: 7, height: 7)
+                    .shadow(color: (store.isRefreshing ? Color.blue : Color(red: 0.20, green: 0.80, blue: 0.50)).opacity(0.55), radius: 3)
 
                 VStack(alignment: .leading, spacing: 0.5) {
                     Text("QuotaBar")
@@ -83,13 +78,13 @@ struct PopoverView: View {
 
             Spacer()
 
-            // Center: Sleek compact segmented pill
+            // Center: Sleek compact segmented pill (Tab cycles)
             HStack(spacing: 2) {
                 ForEach(PopoverTab.allCases) { tab in
-                    let isSelected = selectedTab == tab
+                    let isSelected = store.selectedTab == tab
                     Button {
                         withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
-                            selectedTab = tab
+                            store.selectedTab = tab
                         }
                     } label: {
                         Text(tab.rawValue)
@@ -103,10 +98,17 @@ struct PopoverView: View {
                                         .fill(.regularMaterial)
                                         .overlay(
                                             Capsule(style: .continuous)
-                                                .stroke(Color.white.opacity(0.32), lineWidth: 0.65)
+                                                .stroke(
+                                                    LinearGradient(
+                                                        colors: [Color.white.opacity(0.38), Color.white.opacity(0.10)],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    ),
+                                                    lineWidth: 0.7
+                                                )
                                         )
-                                        .shadow(color: Color.black.opacity(0.10), radius: 3, y: 1)
-                                        .matchedGeometryEffect(id: "TabPillV4", in: tabNamespace)
+                                        .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1)
+                                        .matchedGeometryEffect(id: "TabPillV5", in: tabNamespace)
                                 }
                             }
                             .contentShape(Capsule())
@@ -135,7 +137,7 @@ struct PopoverView: View {
 
                 HeaderIconBtn(
                     systemName: "arrow.clockwise",
-                    help: "Refresh (⌘R)",
+                    help: "Refresh (R or ⌘R)",
                     spinning: store.isRefreshing
                 ) {
                     store.refreshNow()
@@ -145,7 +147,7 @@ struct PopoverView: View {
         }
     }
 
-    // MARK: - Wide Landscape Bento Overview (Zero Duplication, Zero Clipping)
+    // MARK: - Wide Landscape Bento Overview
 
     private var bentoOverview: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -154,35 +156,40 @@ struct PopoverView: View {
             let best = store.bestProviderNow
 
             HStack(alignment: .top, spacing: 12) {
-                ForEach(enabled) { id in
+                ForEach(Array(enabled.enumerated()), id: \.element) { idx, id in
                     ProviderBentoColumn(
                         provider: id,
+                        shortcutIndex: idx + 1,
                         snapshot: store.snapshots[id],
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
                         sparklineSamples: store.recentSamples(for: id, hours: 3.0),
                         isBestNow: best == id,
+                        isActiveApp: store.activeProvider == id,
                         bestAlternative: (best != nil && best != id) ? best : nil,
-                        otherClaudeAccounts: {
-                            let activeEmail = (store.snapshots[id]?.cleanedAccountLabel ?? "")
-                                .trimmingCharacters(in: .whitespacesAndNewlines)
-                                .lowercased()
-                            var seen = Set<String>()
-                            return store.accounts(for: id).filter { acc in
-                                let norm = acc.normalizedEmail
-                                guard !norm.isEmpty, norm != activeEmail else { return false }
-                                return seen.insert(norm).inserted
-                            }
-                        }(),
+                        otherAccounts: otherAccounts(for: id),
                         showRemaining: store.settings.showRemainingInsteadOfUsed,
                         privacyMode: store.settings.privacyMode,
                         isRefreshing: store.isRefreshing,
                         now: now,
+                        onOpenProvider: { store.openMacApp(for: $0) },
                         onRefresh: { store.refreshNow() }
                     )
                 }
             }
             .padding(.horizontal, 18)
             .padding(.bottom, 12)
+        }
+    }
+
+    private func otherAccounts(for id: ProviderID) -> [ClaudeAccountRecord] {
+        let activeEmail = (store.snapshots[id]?.cleanedAccountLabel ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        var seen = Set<String>()
+        return store.accounts(for: id).filter { acc in
+            let norm = acc.normalizedEmail
+            guard !norm.isEmpty, norm != activeEmail else { return false }
+            return seen.insert(norm).inserted
         }
     }
 
@@ -199,7 +206,7 @@ struct PopoverView: View {
                             .tracking(0.6)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text("Use ← → to reorder")
+                        Text("Use ← → to reorder · Keys 1–3 open")
                             .font(.system(size: 9.5))
                             .foregroundStyle(.tertiary)
                     }
@@ -250,7 +257,7 @@ struct PopoverView: View {
                     }
                 }
 
-                // Display & Behavior Liquid Glass Bento Cards (flush-right aligned switches)
+                // Display & Behavior Liquid Glass Bento Cards
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("MENU BAR & GAUGES")
@@ -272,7 +279,7 @@ struct PopoverView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Menu bar window")
+                            Text("Menu bar window (⌘+Click cycles)")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                             Picker("Window", selection: $store.settings.menuBarWindow) {
@@ -326,7 +333,7 @@ struct PopoverView: View {
                         }
 
                         alignedSettingToggle("Limit & reset alerts", isOn: $store.settings.notificationsEnabled)
-                        alignedSettingToggle("Privacy mode (mask emails)", isOn: $store.settings.privacyMode)
+                        alignedSettingToggle("Privacy mode (⌘⇧H)", isOn: $store.settings.privacyMode)
                         alignedSettingToggle("Launch at Login", isOn: Binding(
                             get: { store.launchAtLogin },
                             set: { store.setLaunchAtLogin($0) }
@@ -336,6 +343,20 @@ struct PopoverView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .background(settingsCardBackground)
                 }
+
+                // Subtle power-user gesture legend
+                HStack(spacing: 12) {
+                    Text("⌥+Click icon: Refresh")
+                    Text("·")
+                    Text("⌘+Click icon: Cycle 5h/7d")
+                    Text("·")
+                    Text("↵ Opens Best")
+                    Text("·")
+                    Text("Tab: Switch tab")
+                }
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(.tertiary)
+                .padding(.top, 2)
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 6)
@@ -363,7 +384,7 @@ struct PopoverView: View {
             )
     }
 
-    // MARK: - Clean Unified Bottom Bar (No Heavy Buttons)
+    // MARK: - Clean Unified Bottom Bar
 
     private var bottomBar: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -384,7 +405,7 @@ struct PopoverView: View {
                             .lineLimit(1)
                     }
                 } else {
-                    Text("⌘⇧U Toggle · ⌘R Refresh · ⌘P HUD")
+                    Text("⌘⇧U Toggle · ↵ Best · Tab Switch")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -397,6 +418,17 @@ struct PopoverView: View {
                         .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
                         .transition(.opacity)
                 }
+
+                Button {
+                    copyCleanSnapshotToClipboard()
+                } label: {
+                    Image(systemName: "camera")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .focusable(false)
+                .help("Share Clean Snapshot (⌘⇧S · auto-masks emails)")
 
                 Button {
                     store.copySummaryToClipboard()
@@ -435,11 +467,150 @@ struct PopoverView: View {
         }
     }
 
+    private func copyCleanSnapshotToClipboard() {
+        let enabled = store.settings.orderedEnabledProviders
+        let best = store.bestProviderNow
+        let now = Date()
+        let snapView = ShareSnapshotCardView(
+            providers: enabled,
+            snapshots: store.snapshots,
+            forecasts: Dictionary(uniqueKeysWithValues: enabled.compactMap { id in
+                store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) }.map { (id, $0) }
+            }),
+            sparklines: Dictionary(uniqueKeysWithValues: enabled.map { ($0, store.recentSamples(for: $0, hours: 3.0)) }),
+            bestProvider: best,
+            showRemaining: store.settings.showRemainingInsteadOfUsed,
+            now: now
+        )
+        let renderer = ImageRenderer(content: snapView)
+        renderer.scale = 2.0
+        if let nsImage = renderer.nsImage {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.writeObjects([nsImage])
+            if let tiff = nsImage.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                pb.setData(png, forType: .png)
+            }
+            flashCopied("Snapshot copied")
+        }
+    }
+
     private func flashCopied(_ text: String) {
         withAnimation(.easeOut(duration: 0.15)) { copiedFeedback = text }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
             withAnimation(.easeOut(duration: 0.2)) { copiedFeedback = nil }
         }
+    }
+}
+
+// MARK: - Studio-Framed Clean Snapshot Renderer (Auto-Masked Privacy)
+
+private struct ShareSnapshotCardView: View {
+    let providers: [ProviderID]
+    let snapshots: [ProviderID: ProviderSnapshot]
+    let forecasts: [ProviderID: PaceForecast]
+    let sparklines: [ProviderID: [UsageSample]]
+    let bestProvider: ProviderID?
+    let showRemaining: Bool
+    let now: Date
+
+    var body: some View {
+        let count = max(1, providers.count)
+        let innerWidth: CGFloat = count >= 3 ? 588 : (count == 2 ? 472 : 360)
+
+        ZStack {
+            // Studio dark gradient backdrop
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.09, blue: 0.13),
+                    Color(red: 0.11, green: 0.12, blue: 0.17),
+                    Color(red: 0.07, green: 0.08, blue: 0.11)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color(red: 0.28, green: 0.56, blue: 0.99).opacity(0.18), Color.clear],
+                center: .topTrailing,
+                startRadius: 20,
+                endRadius: 340
+            )
+            RadialGradient(
+                colors: [Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.12), Color.clear],
+                center: .bottomLeading,
+                startRadius: 20,
+                endRadius: 300
+            )
+
+            VStack(spacing: 12) {
+                HStack {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(Color(red: 0.20, green: 0.80, blue: 0.50))
+                            .frame(width: 7, height: 7)
+                        Text("QuotaBar")
+                            .font(.system(size: 14, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    Text(formattedTimestamp)
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.55))
+                }
+                .padding(.horizontal, 6)
+
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(Array(providers.enumerated()), id: \.element) { idx, id in
+                        ProviderBentoColumn(
+                            provider: id,
+                            shortcutIndex: idx + 1,
+                            snapshot: snapshots[id],
+                            forecast: forecasts[id],
+                            sparklineSamples: sparklines[id] ?? [],
+                            isBestNow: bestProvider == id,
+                            isActiveApp: false,
+                            bestAlternative: (bestProvider != nil && bestProvider != id) ? bestProvider : nil,
+                            otherAccounts: [],
+                            showRemaining: showRemaining,
+                            privacyMode: true, // Always mask emails in shared snapshots
+                            isRefreshing: false,
+                            now: now,
+                            onOpenProvider: { _ in },
+                            onRefresh: {}
+                        )
+                    }
+                }
+                .frame(height: 368)
+            }
+            .padding(16)
+            .frame(width: innerWidth)
+            .background(
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color(red: 0.13, green: 0.14, blue: 0.16).opacity(0.92))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.24), Color.white.opacity(0.06)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+                    .shadow(color: Color.black.opacity(0.45), radius: 22, y: 12)
+            )
+            .padding(26)
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var formattedTimestamp: String {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d · h:mm a"
+        return df.string(from: now)
     }
 }
 
@@ -447,16 +618,19 @@ struct PopoverView: View {
 
 private struct ProviderBentoColumn: View {
     let provider: ProviderID
+    let shortcutIndex: Int
     let snapshot: ProviderSnapshot?
     let forecast: PaceForecast?
     let sparklineSamples: [UsageSample]
     let isBestNow: Bool
+    let isActiveApp: Bool
     let bestAlternative: ProviderID?
-    let otherClaudeAccounts: [ClaudeAccountRecord]
+    let otherAccounts: [ClaudeAccountRecord]
     let showRemaining: Bool
     let privacyMode: Bool
     let isRefreshing: Bool
     let now: Date
+    let onOpenProvider: (ProviderID) -> Void
     let onRefresh: () -> Void
 
     @State private var isHovered = false
@@ -464,26 +638,45 @@ private struct ProviderBentoColumn: View {
     @State private var showAccounts = false
     @State private var copiedCLI = false
 
+    private var currentBottleneckUsed: Double {
+        guard let snap = snapshot, snap.status == .ok else { return 0 }
+        return snap.bottleneckPercent(now: now) ?? 0
+    }
+
+    /// 0.2-second visual hierarchy rim tint: critical crimson, warning amber, or emerald for ★ Best
+    private var hierarchyTint: Color? {
+        guard let snap = snapshot, snap.status == .ok else { return nil }
+        let used = snap.bottleneckPercent(now: now) ?? 0
+        if used >= 90 { return UsageLevel.critical.color }
+        if used >= 75 { return UsageLevel.warning.color }
+        if isBestNow { return Color(red: 0.20, green: 0.80, blue: 0.50) }
+        return nil
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: showAccounts ? 7 : 10) {
-            // Identity Row
+        VStack(alignment: .leading, spacing: showAccounts ? 6 : 9) {
+            // Identity Row + LIVE / ★ Best micro-badge
             HStack(spacing: 7) {
                 BrandVectorIcon(provider: provider, size: 15, color: provider.accentColor)
                     .frame(width: 24, height: 24)
                     .background(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(provider.accentColor.opacity(0.14))
+                            .fill(provider.accentColor.opacity(0.15))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(provider.accentColor.opacity(0.28), lineWidth: 0.6)
+                            )
                     )
 
                 VStack(alignment: .leading, spacing: 0.5) {
                     HStack(spacing: 4) {
                         Text(provider.displayName)
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        if isBestNow {
+                            .lineLimit(1)
+                        if isBestNow && isActiveApp {
                             Image(systemName: "star.fill")
-                                .font(.system(size: 8.5))
+                                .font(.system(size: 8))
                                 .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
-                                .help("Most headroom available right now")
                         }
                     }
 
@@ -494,22 +687,81 @@ private struct ProviderBentoColumn: View {
                         .truncationMode(.middle)
                 }
 
-                Spacer(minLength: 0)
+                Spacer(minLength: 2)
+
+                if isActiveApp {
+                    HStack(spacing: 3.5) {
+                        Circle()
+                            .fill(provider.accentColor)
+                            .frame(width: 5, height: 5)
+                            .shadow(color: provider.accentColor.opacity(0.8), radius: 2.5)
+                        Text("LIVE")
+                            .font(.system(size: 8, weight: .bold, design: .rounded))
+                            .tracking(0.4)
+                            .foregroundStyle(provider.accentColor)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(provider.accentColor.opacity(0.14))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(provider.accentColor.opacity(0.32), lineWidth: 0.6)
+                            )
+                    )
+                    .help("\(provider.displayName) is your active app")
+                } else if isBestNow {
+                    HStack(spacing: 3) {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 7.5))
+                        Text("Best")
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    }
+                    .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.13))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.30), lineWidth: 0.6)
+                            )
+                    )
+                    .help("Most headroom right now · Press Return to open")
+                }
             }
 
             if let snap = snapshot, snap.status == .ok {
-                // Iconic Concentric Double-Ring Gauge (Outer = 5h, Inner = Weekly)
                 let primaryWin = snap.primaryWindow
                 let weeklyWin = snap.secondaryWindow
                 let bottleneckUsed = snap.bottleneckPercent(now: now) ?? 0
                 let headlineVal = showRemaining ? max(0, 100 - bottleneckUsed) : bottleneckUsed
                 let unitLabel = showRemaining ? "left" : "used"
+                let haloColor = ringGlowColor(for: bottleneckUsed, provider: provider)
+                let captionColor = statusCaptionColor(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast)
+                let captionText = statusCaption(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast)
 
                 VStack(spacing: 6) {
+                    // Luminous Dual-Ring Precision Gauge
                     ZStack {
+                        // Soft radial ambient glow behind rings
                         Circle()
-                            .stroke(Color.primary.opacity(0.09), lineWidth: 5.2)
-                            .frame(width: 68, height: 68)
+                            .fill(
+                                RadialGradient(
+                                    colors: [haloColor.opacity(0.20), haloColor.opacity(0.04), Color.clear],
+                                    center: .center,
+                                    startRadius: 6,
+                                    endRadius: 46
+                                )
+                            )
+                            .frame(width: 88, height: 88)
+
+                        // Outer track (5-Hour)
+                        Circle()
+                            .stroke(Color.primary.opacity(0.09), lineWidth: 5.4)
+                            .frame(width: 70, height: 70)
 
                         if let primaryWin {
                             let fill = primaryWin.fillFraction(showRemaining: showRemaining, now: now)
@@ -517,16 +769,18 @@ private struct ProviderBentoColumn: View {
                                 .trim(from: 0, to: CGFloat(fill))
                                 .stroke(
                                     ringStroke(for: primaryWin.effectiveUsedPercent(now: now), provider: provider),
-                                    style: StrokeStyle(lineWidth: 5.2, lineCap: .round)
+                                    style: StrokeStyle(lineWidth: 5.4, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
-                                .frame(width: 68, height: 68)
+                                .frame(width: 70, height: 70)
+                                .shadow(color: ringGlowColor(for: primaryWin.effectiveUsedPercent(now: now), provider: provider).opacity(0.38), radius: 4, y: 0)
                                 .animation(.spring(response: 0.5, dampingFraction: 0.85), value: fill)
                         }
 
+                        // Inner track (Weekly)
                         Circle()
                             .stroke(Color.primary.opacity(0.08), lineWidth: 4.0)
-                            .frame(width: 52, height: 52)
+                            .frame(width: 53, height: 53)
 
                         if let weeklyWin {
                             let fill = weeklyWin.fillFraction(showRemaining: showRemaining, now: now)
@@ -537,16 +791,26 @@ private struct ProviderBentoColumn: View {
                                     style: StrokeStyle(lineWidth: 4.0, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
-                                .frame(width: 52, height: 52)
+                                .frame(width: 53, height: 53)
                                 .animation(.spring(response: 0.5, dampingFraction: 0.85), value: fill)
                         }
 
+                        // Machined inner glass medallion
+                        Circle()
+                            .fill(Color.primary.opacity(0.045))
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
+                            )
+                            .frame(width: 37, height: 37)
+
                         BrandVectorIcon(provider: provider, size: 17, color: provider.accentColor)
                     }
+                    .frame(height: 76)
 
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text("\(Int(headlineVal.rounded()))%")
-                            .font(.system(size: 22, weight: .bold, design: .rounded))
+                            .font(.system(size: 22.5, weight: .bold, design: .rounded))
                             .monospacedDigit()
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -556,10 +820,26 @@ private struct ProviderBentoColumn: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Text(statusCaption(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast))
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(statusCaptionColor(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast))
-                        .lineLimit(1)
+                    // Frosted Status Pill
+                    HStack(spacing: 4.5) {
+                        Circle()
+                            .fill(captionColor)
+                            .frame(width: 4.5, height: 4.5)
+                        Text(captionText)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(captionColor)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(captionColor.opacity(0.11))
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .stroke(captionColor.opacity(0.24), lineWidth: 0.6)
+                            )
+                    )
 
                     if sparklineSamples.count >= 2 {
                         MicroBurnSparkline(
@@ -567,17 +847,17 @@ private struct ProviderBentoColumn: View {
                             showRemaining: showRemaining,
                             color: provider.accentColor
                         )
-                        .frame(height: 18)
+                        .frame(height: 16)
                         .padding(.horizontal, 10)
-                        .padding(.top, 2)
+                        .padding(.top, 1)
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 2)
+                .padding(.vertical, 1)
 
                 Divider().opacity(0.18)
 
-                // Clean Typographic 5h & Weekly Fuel Bars (Zero nested boxes!)
+                // Clean Typographic 5h & Weekly Fuel Bars with Pace Tick
                 VStack(spacing: 9) {
                     if let primaryWin {
                         FuelMetricRow(
@@ -598,18 +878,18 @@ private struct ProviderBentoColumn: View {
                     }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 3)
 
                 // Subtle bottom footer inside column (includes 1-click Switch when maxed)
                 HStack(spacing: 6) {
-                    if !otherClaudeAccounts.isEmpty {
+                    if !otherAccounts.isEmpty {
                         Button {
                             withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
                                 showAccounts.toggle()
                             }
                         } label: {
                             HStack(spacing: 3) {
-                                Text(showAccounts ? "Hide accounts" : "+\(otherClaudeAccounts.count) other acct")
+                                Text(showAccounts ? "Hide accounts" : "+\(otherAccounts.count) other acct")
                                     .font(.system(size: 9.5, weight: .semibold))
                                 Image(systemName: showAccounts ? "chevron.up" : "chevron.down")
                                     .font(.system(size: 7.5, weight: .bold))
@@ -620,7 +900,7 @@ private struct ProviderBentoColumn: View {
                         .focusable(false)
                     } else if bottleneckUsed >= 90, let alt = bestAlternative {
                         Button {
-                            openMacApp(for: alt)
+                            onOpenProvider(alt)
                         } label: {
                             Text("Use \(alt.displayName) ↗")
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -637,7 +917,7 @@ private struct ProviderBentoColumn: View {
                     Spacer()
 
                     Button {
-                        openMacApp(for: provider)
+                        onOpenProvider(provider)
                     } label: {
                         HStack(spacing: 3) {
                             Text("Open")
@@ -645,15 +925,16 @@ private struct ProviderBentoColumn: View {
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 8.5, weight: .bold))
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isHovered ? Color.primary.opacity(0.88) : Color.secondary)
                     }
                     .buttonStyle(.plain)
                     .focusable(false)
+                    .help("Open \(provider.displayName) (Press \(shortcutIndex))")
                 }
 
-                if showAccounts, !otherClaudeAccounts.isEmpty {
+                if showAccounts, !otherAccounts.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
-                        ForEach(otherClaudeAccounts.prefix(3)) { acc in
+                        ForEach(otherAccounts.prefix(3)) { acc in
                             let h5 = acc.effectiveFiveHourUsed(now: now).map { showRemaining ? Int((100 - $0).rounded()) : Int($0.rounded()) }
                             let wk = acc.effectiveWeeklyUsed(now: now).map { showRemaining ? Int((100 - $0).rounded()) : Int($0.rounded()) }
                             let displayName = privacyMode ? "other@example.com" : (acc.email.split(separator: "@").first.map(String.init) ?? acc.email)
@@ -693,7 +974,7 @@ private struct ProviderBentoColumn: View {
 
                     HStack(spacing: 6) {
                         Button {
-                            openMacApp(for: provider)
+                            onOpenProvider(provider)
                         } label: {
                             Text("Open \(provider.displayName)")
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -767,28 +1048,58 @@ private struct ProviderBentoColumn: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(.regularMaterial)
+
+                // Ambient provider tint
                 RadialGradient(
-                    colors: [provider.accentColor.opacity(isHovered ? 0.11 : 0.06), Color.clear],
+                    colors: [provider.accentColor.opacity(isHovered ? 0.12 : 0.065), Color.clear],
                     center: .topLeading,
                     startRadius: 2,
-                    endRadius: 130
+                    endRadius: 140
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                // 0.2s hierarchy top wash (emerald for Best, amber/crimson for low headroom)
+                if let tint = hierarchyTint {
+                    LinearGradient(
+                        colors: [tint.opacity(0.11), tint.opacity(0.02), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
             }
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isHovered ? 0.36 : 0.22),
-                            Color.white.opacity(0.05)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.75
-                )
+            ZStack {
+                // Crisp top-lit Liquid Glass bezel (or hierarchy status rim)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [
+                                (hierarchyTint ?? Color.white).opacity(hierarchyTint != nil ? (isHovered ? 0.62 : 0.44) : (isHovered ? 0.38 : 0.22)),
+                                (hierarchyTint ?? Color.white).opacity(hierarchyTint != nil ? 0.10 : 0.05)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: hierarchyTint != nil ? 1.0 : 0.75
+                    )
+
+                // Razor-sharp top-edge specular accent line on Best / Low cards
+                if let tint = hierarchyTint {
+                    VStack {
+                        LinearGradient(
+                            colors: [Color.clear, tint.opacity(0.85), Color.clear],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(height: 1.4)
+                        .padding(.horizontal, 26)
+                        Spacer()
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+            }
         )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
@@ -850,6 +1161,12 @@ private struct ProviderBentoColumn: View {
         return provider.accentGradient
     }
 
+    private func ringGlowColor(for used: Double, provider: ProviderID) -> Color {
+        if used >= 90 { return UsageLevel.critical.color }
+        if used >= 75 { return UsageLevel.warning.color }
+        return provider.accentColor
+    }
+
     private func statusCaption(bottleneckUsed: Double, isStale: Bool, forecast: PaceForecast?) -> String {
         if bottleneckUsed >= 99.5 { return "Limit reached" }
         if bottleneckUsed >= 90 { return "Nearly maxed" }
@@ -870,27 +1187,9 @@ private struct ProviderBentoColumn: View {
         }
         return UsageLevel.normal.color
     }
-
-    private func openMacApp(for provider: ProviderID) {
-        let appNames: [String]
-        switch provider {
-        case .claude: appNames = ["Claude"]
-        case .antigravity: appNames = ["Antigravity", "Antigravity IDE"]
-        case .codex: appNames = ["Codex", "ChatGPT"]
-        }
-        Task {
-            for name in appNames {
-                let res = await ShellRunner.run(executablePath: "/usr/bin/open", arguments: ["-a", name], timeout: 4.0)
-                if res.exitCode == 0 { return }
-            }
-            if let url = provider.usageWebURL {
-                _ = await MainActor.run { NSWorkspace.shared.open(url) }
-            }
-        }
-    }
 }
 
-// MARK: - Clean Fuel/Battery Metric Row
+// MARK: - Clean Fuel/Battery Metric Row with Time-Elapsed Pace Marker
 
 private struct FuelMetricRow: View {
     let title: String
@@ -904,6 +1203,7 @@ private struct FuelMetricRow: View {
         let pct = window.displayPercent(showRemaining: showRemaining, now: now)
         let level = window.statusLevel(now: now)
         let suffix = showRemaining ? "% left" : "% used"
+        let paceFrac = window.paceMarkerFraction(showRemaining: showRemaining, now: now)
 
         VStack(alignment: .leading, spacing: 3.5) {
             HStack(alignment: .firstTextBaseline) {
@@ -919,17 +1219,36 @@ private struct FuelMetricRow: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.10))
+                        .fill(Color.primary.opacity(0.11))
 
                     if fill > 0.01 {
                         Capsule(style: .continuous)
                             .fill(level.barGradient)
+                            .overlay(
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.white.opacity(0.28), Color.clear],
+                                            startPoint: .top,
+                                            endPoint: .bottom
+                                        )
+                                    )
+                            )
                             .frame(width: max(5, geo.size.width * CGFloat(fill)))
                             .animation(.spring(response: 0.45, dampingFraction: 0.85), value: fill)
                     }
+
+                    // Subtle time-elapsed pace tick showing where even burn sits in the window
+                    if let paceFrac {
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(Color.white.opacity(0.68))
+                            .frame(width: 1.5, height: 8.5)
+                            .offset(x: max(1, min(geo.size.width - 2.5, geo.size.width * CGFloat(paceFrac) - 0.75)))
+                            .shadow(color: Color.black.opacity(0.45), radius: 1)
+                    }
                 }
             }
-            .frame(height: 5.5)
+            .frame(height: 6.0)
 
             if let reset = window.formattedResetCountdown(now: now) {
                 HStack(spacing: 4) {
@@ -949,8 +1268,6 @@ private struct FuelMetricRow: View {
         }
     }
 }
-
-// MARK: - Minimal Header Icon Button
 
 // MARK: - Micro 3-Hour Burn-Rate Sparkline
 
@@ -1001,6 +1318,8 @@ private struct MicroBurnSparkline: View {
         }
     }
 }
+
+// MARK: - Minimal Header Icon Button
 
 private struct HeaderIconBtn: View {
     let systemName: String

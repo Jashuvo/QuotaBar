@@ -101,20 +101,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.popover.isShown else { return event }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let key = event.charactersIgnoringModifiers?.lowercased()
+
+            // Esc closes popover
             if event.keyCode == 53 {
                 self.popover.performClose(nil)
                 return nil
             }
-            if event.modifierFlags.contains(.command) {
-                let key = event.charactersIgnoringModifiers?.lowercased()
+            // Tab cycles Overview -> Trends -> Settings
+            if event.keyCode == 48 && mods.isEmpty {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.84)) {
+                    self.store.selectedTab = self.store.selectedTab.next
+                }
+                return nil
+            }
+            // Return opens ★ Best provider immediately
+            if (event.keyCode == 36 || event.keyCode == 76) && mods.isEmpty && self.store.selectedTab == .overview {
+                if let target = self.store.bestProviderNow ?? self.store.settings.orderedEnabledProviders.first {
+                    self.store.openMacApp(for: target)
+                    self.popover.performClose(nil)
+                    return nil
+                }
+            }
+            // 1 / 2 / 3 open providers in custom order, R refreshes
+            if mods.isEmpty {
+                if let k = key, let digit = Int(k), (1...3).contains(digit) {
+                    let ordered = self.store.settings.orderedEnabledProviders
+                    if digit - 1 < ordered.count {
+                        self.store.openMacApp(for: ordered[digit - 1])
+                        self.popover.performClose(nil)
+                        return nil
+                    }
+                } else if key == "r" {
+                    self.store.refreshNow(forceAll: true)
+                    return nil
+                }
+            }
+            // Command shortcuts
+            if mods.contains(.command) {
                 if key == "r" {
                     self.store.refreshNow(forceAll: true)
                     return nil
                 } else if key == "p" {
                     self.hudController.toggle()
                     return nil
-                } else if key == "h" && event.modifierFlags.contains(.shift) {
+                } else if key == "h" && mods.contains(.shift) {
                     self.store.settings.privacyMode.toggle()
+                    return nil
+                } else if key == "s" && mods.contains(.shift) {
+                    self.store.snapshotTriggerCount += 1
                     return nil
                 }
             }
@@ -131,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func currentPopoverSize() -> NSSize {
         let count = max(1, store.settings.enabledProviders.count)
         let width: CGFloat = count >= 3 ? 588 : (count == 2 ? 472 : 360)
-        return NSSize(width: width, height: 464)
+        return NSSize(width: width, height: 468)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -147,8 +183,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             togglePopover(sender)
             return
         }
-        if event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control)) {
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        if event.type == .rightMouseUp || (event.type == .leftMouseUp && mods.contains(.control)) {
             showContextMenu()
+        } else if mods.contains(.option) {
+            // ⌥+Click: instant silent refresh without opening popover
+            store.refreshNow(forceAll: true)
+            if let button = statusItem.button {
+                button.toolTip = "QuotaBar — Refreshing…"
+            }
+        } else if mods.contains(.command) {
+            // ⌘+Click: cycle Menu Bar Window (5-Hour -> Weekly -> Auto)
+            store.settings.menuBarWindow = store.settings.menuBarWindow.next
+            if let button = statusItem.button {
+                MenuBarLabelRenderer.update(button: button, store: store)
+                button.toolTip = "QuotaBar — Menu Bar: \(store.settings.menuBarWindow.title)"
+            }
         } else {
             togglePopover(sender)
         }

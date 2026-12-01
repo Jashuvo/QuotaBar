@@ -24,6 +24,9 @@ final class UsageStore: ObservableObject {
     @Published var lastRefreshDate: Date?
     @Published var launchAtLogin: Bool = false
     @Published var historyVersion: Int = 0
+    @Published var activeProvider: ProviderID?
+    @Published var selectedTab: PopoverTab = .overview
+    @Published var snapshotTriggerCount: Int = 0
 
     let history = HistoryStore()
     private let notifications = NotificationManager()
@@ -36,6 +39,8 @@ final class UsageStore: ObservableObject {
     private var lastHeavyAntigravityPoll: Date = .distantPast
     private var sessionWatcher: SessionWatcher?
     private var lastWatcherRefresh: Date = .distantPast
+    private var activeProviderEnteredAt: Date?
+    private var lastBurstAutoRefresh: Date = .distantPast
 
     private static var cacheURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -48,11 +53,16 @@ final class UsageStore: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var screenSleepObserver: NSObjectProtocol?
     private var screenWakeObserver: NSObjectProtocol?
+    private var appActivateObserver: NSObjectProtocol?
 
     init() {
         self.settings = AppSettings.load()
         self.launchAtLogin = Self.readLaunchAtLoginState()
         self.snapshots = Self.loadCachedSnapshots()
+        self.activeProvider = Self.detectProvider(for: NSWorkspace.shared.frontmostApplication)
+        if self.activeProvider != nil {
+            self.activeProviderEnteredAt = Date()
+        }
         if settings.notificationsEnabled {
             notifications.requestAuthorizationIfNeeded()
         }
@@ -73,6 +83,12 @@ final class UsageStore: ObservableObject {
                 self?.isDisplayAsleep = false
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 self?.refreshNow(forceAll: true)
+            }
+        }
+        appActivateObserver = nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            Task { @MainActor [weak self] in
+                self?.handleFrontmostAppChange(app)
             }
         }
 
@@ -96,6 +112,60 @@ final class UsageStore: ObservableObject {
         if let wakeObserver { nc.removeObserver(wakeObserver) }
         if let screenSleepObserver { nc.removeObserver(screenSleepObserver) }
         if let screenWakeObserver { nc.removeObserver(screenWakeObserver) }
+        if let appActivateObserver { nc.removeObserver(appActivateObserver) }
+    }
+
+    private func handleFrontmostAppChange(_ app: NSRunningApplication?) {
+        let now = Date()
+        let previous = activeProvider
+        let current = Self.detectProvider(for: app)
+
+        // If the user just left an AI app after spending >=20s in it, quietly refresh so burst usage shows up right away
+        if let prev = previous, prev != current,
+           let entered = activeProviderEnteredAt,
+           now.timeIntervalSince(entered) >= 20.0,
+           now.timeIntervalSince(lastBurstAutoRefresh) >= 45.0,
+           !isDisplayAsleep {
+            lastBurstAutoRefresh = now
+            refreshNow(forceAll: false)
+        }
+
+        activeProvider = current
+        activeProviderEnteredAt = current != nil ? now : nil
+    }
+
+    private static func detectProvider(for app: NSRunningApplication?) -> ProviderID? {
+        guard let app else { return nil }
+        let bid = (app.bundleIdentifier ?? "").lowercased()
+        let name = (app.localizedName ?? "").lowercased()
+        if bid.contains("anthropic") || bid.contains("claude") || name == "claude" || name.hasPrefix("claude ") {
+            return .claude
+        }
+        if bid.contains("antigravity") || name.contains("antigravity") {
+            return .antigravity
+        }
+        if bid.contains("openai") || bid.contains("codex") || name == "codex" || name == "chatgpt" {
+            return .codex
+        }
+        return nil
+    }
+
+    func openMacApp(for provider: ProviderID) {
+        let appNames: [String]
+        switch provider {
+        case .claude: appNames = ["Claude"]
+        case .antigravity: appNames = ["Antigravity", "Antigravity IDE"]
+        case .codex: appNames = ["Codex", "ChatGPT"]
+        }
+        Task {
+            for name in appNames {
+                let res = await ShellRunner.run(executablePath: "/usr/bin/open", arguments: ["-a", name], timeout: 4.0)
+                if res.exitCode == 0 { return }
+            }
+            if let url = provider.usageWebURL {
+                _ = await MainActor.run { NSWorkspace.shared.open(url) }
+            }
+        }
     }
 
     var bestProviderNow: ProviderID? {

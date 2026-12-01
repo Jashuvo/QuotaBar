@@ -191,38 +191,61 @@ struct PopoverView: View {
     private var settingsView: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 14) {
-                // Providers row
+                // Providers row with custom order arrows
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("PROVIDERS")
-                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                        .tracking(0.6)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        Text("PROVIDERS & ORDER")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .tracking(0.6)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Text("Use ← → to reorder")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
 
                     HStack(spacing: 10) {
-                        ForEach(ProviderID.allCases) { id in
+                        let order = store.settings.providerOrder + ProviderID.allCases.filter { !store.settings.providerOrder.contains($0) }
+                        ForEach(Array(order.enumerated()), id: \.element) { idx, id in
                             let on = store.settings.enabledProviders.contains(id)
-                            Button {
-                                store.toggleProvider(id)
-                            } label: {
-                                HStack(spacing: 6) {
+                            HStack(spacing: 2) {
+                                if idx > 0 {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16, height: 22)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { store.moveProvider(id, offset: -1) }
+                                }
+                                HStack(spacing: 5) {
                                     BrandVectorIcon(provider: id, size: 12, color: on ? id.accentColor : .secondary)
                                     Text(id.displayName)
                                         .font(.system(size: 11.5, weight: .semibold))
                                         .foregroundStyle(on ? .primary : .secondary)
+                                        .lineLimit(1)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(on ? Color.primary.opacity(0.09) : Color.primary.opacity(0.03))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(on ? id.accentColor.opacity(0.45) : Color.primary.opacity(0.07), lineWidth: 0.8)
-                                        )
-                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture { store.toggleProvider(id) }
+                                if idx < order.count - 1 {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 16, height: 22)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { store.moveProvider(id, offset: 1) }
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .focusable(false)
+                            .padding(.horizontal, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(on ? Color.primary.opacity(0.09) : Color.primary.opacity(0.03))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(on ? id.accentColor.opacity(0.45) : Color.primary.opacity(0.07), lineWidth: 0.8)
+                                    )
+                            )
                         }
                     }
                 }
@@ -537,6 +560,17 @@ private struct ProviderBentoColumn: View {
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(statusCaptionColor(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast))
                         .lineLimit(1)
+
+                    if sparklineSamples.count >= 2 {
+                        MicroBurnSparkline(
+                            samples: sparklineSamples,
+                            showRemaining: showRemaining,
+                            color: provider.accentColor
+                        )
+                        .frame(height: 18)
+                        .padding(.horizontal, 10)
+                        .padding(.top, 2)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 2)
@@ -917,6 +951,56 @@ private struct FuelMetricRow: View {
 }
 
 // MARK: - Minimal Header Icon Button
+
+// MARK: - Micro 3-Hour Burn-Rate Sparkline
+
+private struct MicroBurnSparkline: View {
+    let samples: [UsageSample]
+    let showRemaining: Bool
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let pts = normalizedPoints(size: geo.size)
+            if pts.count >= 2 {
+                ZStack {
+                    Path { path in
+                        path.move(to: CGPoint(x: pts.first!.x, y: geo.size.height))
+                        for pt in pts { path.addLine(to: pt) }
+                        path.addLine(to: CGPoint(x: pts.last!.x, y: geo.size.height))
+                        path.closeSubpath()
+                    }
+                    .fill(
+                        LinearGradient(
+                            colors: [color.opacity(0.24), color.opacity(0.02)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                    Path { path in
+                        path.move(to: pts[0])
+                        for pt in pts.dropFirst() { path.addLine(to: pt) }
+                    }
+                    .stroke(color.opacity(0.85), style: StrokeStyle(lineWidth: 1.35, lineCap: .round, lineJoin: .round))
+                }
+            }
+        }
+    }
+
+    private func normalizedPoints(size: CGSize) -> [CGPoint] {
+        let slice = Array(samples.suffix(24))
+        guard slice.count >= 2 else { return [] }
+        let minT = slice.first!.timestamp.timeIntervalSince1970
+        let maxT = max(minT + 1, slice.last!.timestamp.timeIntervalSince1970)
+        return slice.map { sample in
+            let x = CGFloat((sample.timestamp.timeIntervalSince1970 - minT) / (maxT - minT)) * size.width
+            let val = showRemaining ? max(0, 100 - sample.primaryUsed) : sample.primaryUsed
+            let y = size.height - (CGFloat(min(max(val / 100.0, 0), 1)) * (size.height - 2) + 1)
+            return CGPoint(x: x, y: y)
+        }
+    }
+}
 
 private struct HeaderIconBtn: View {
     let systemName: String

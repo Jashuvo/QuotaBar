@@ -113,6 +113,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 } else if key == "p" {
                     self.hudController.toggle()
                     return nil
+                } else if key == "h" && event.modifierFlags.contains(.shift) {
+                    self.store.settings.privacyMode.toggle()
+                    return nil
                 }
             }
             return event

@@ -238,8 +238,23 @@ final class UsageStore: ObservableObject {
             }
         } else {
             settings.enabledProviders.insert(id)
+            if !settings.providerOrder.contains(id) {
+                settings.providerOrder.append(id)
+            }
             refreshNow(forceAll: true)
         }
+    }
+
+    func moveProvider(_ id: ProviderID, offset: Int) {
+        var order = settings.providerOrder
+        for p in ProviderID.allCases where !order.contains(p) {
+            order.append(p)
+        }
+        guard let idx = order.firstIndex(of: id) else { return }
+        let target = idx + offset
+        guard target >= 0 && target < order.count else { return }
+        order.swapAt(idx, target)
+        settings.providerOrder = order
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {

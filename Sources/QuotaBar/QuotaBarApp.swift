@@ -177,6 +177,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         styleRoot.submenu = styleMenu
         menu.addItem(styleRoot)
 
+        let windowMenu = NSMenu()
+        for win in MenuBarWindowPreference.allCases {
+            let item = NSMenuItem(title: win.title, action: #selector(menuSelectWindow(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = win.rawValue
+            item.state = (store.settings.menuBarWindow == win) ? .on : .off
+            windowMenu.addItem(item)
+        }
+        let windowRoot = NSMenuItem(title: "Menu Bar Window", action: nil, keyEquivalent: "")
+        windowRoot.submenu = windowMenu
+        menu.addItem(windowRoot)
+
+        let privacyItem = NSMenuItem(
+            title: store.settings.privacyMode ? "Show Account Emails" : "Privacy Mode (Mask Emails)",
+            action: #selector(menuTogglePrivacy),
+            keyEquivalent: ""
+        )
+        privacyItem.target = self
+        menu.addItem(privacyItem)
+
         menu.addItem(.separator())
 
         let quitItem = NSMenuItem(title: "Quit QuotaBar", action: #selector(menuQuit), keyEquivalent: "q")
@@ -201,6 +221,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
            let mode = MenuBarDisplayMode(rawValue: raw) {
             store.settings.displayMode = mode
         }
+    }
+
+    @objc private func menuSelectWindow(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let pref = MenuBarWindowPreference(rawValue: raw) {
+            store.settings.menuBarWindow = pref
+        }
+    }
+
+    @objc private func menuTogglePrivacy() {
+        store.settings.privacyMode.toggle()
     }
 
     @objc private func menuQuit() {

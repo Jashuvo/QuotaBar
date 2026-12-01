@@ -17,17 +17,19 @@ enum MenuBarLabelRenderer {
     @MainActor
     static func update(button: NSStatusBarButton, store: UsageStore) {
         let mode = store.settings.displayMode
-        let enabled = ProviderID.allCases.filter { store.settings.enabledProviders.contains($0) }
+        let windowPref = store.settings.menuBarWindow
+        let enabled = store.settings.orderedEnabledProviders
         let now = Date()
 
         let rawItems = enabled.map { id -> ItemData in
             let snap = store.snapshots[id]
+            let metric = snap?.menuBarMetric(for: windowPref, now: now)
             return ItemData(
                 provider: id,
                 primaryUsed: snap?.primaryWindow?.effectiveUsedPercent(now: now),
                 secondaryUsed: snap?.secondaryWindow?.effectiveUsedPercent(now: now),
-                bottleneckUsed: snap?.bottleneckPercent(now: now),
-                countdown: store.settings.showResetCountdownInMenuBar ? snap?.limitingResetCountdown(now: now) : nil,
+                bottleneckUsed: metric?.used,
+                countdown: store.settings.showResetCountdownInMenuBar ? metric?.countdown : nil,
                 isStale: snap?.isCachedStale ?? false
             )
         }

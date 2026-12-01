@@ -55,6 +55,26 @@ final class NotificationManager {
                 body: reset.isEmpty ? "Approaching your usage limit." : "Approaching your limit · \(reset)."
             )
         }
+
+        // 3. Automatic zero-CPU "Back Online" notification when a window hits 0% left
+        for win in snapshot.allWindows {
+            if win.effectiveUsedPercent(now: now) >= 99.0, let resetDate = win.resetsAt, resetDate > now.addingTimeInterval(60) {
+                scheduleResetReadyNotification(provider: provider, windowLabel: win.label, resetsAt: resetDate)
+            }
+        }
+    }
+
+    private func scheduleResetReadyNotification(provider: ProviderID, windowLabel: String, resetsAt: Date) {
+        let id = "quotabar.reset.\(provider.rawValue).\(Int(resetsAt.timeIntervalSince1970 / 60))"
+        let content = UNMutableNotificationContent()
+        content.title = "\(provider.displayName) is fresh again (100% left)"
+        content.body = "\(windowLabel) has reset and is ready to use."
+        content.sound = .default
+
+        let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: resetsAt)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+        let req = UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
     private func send(title: String, body: String) {

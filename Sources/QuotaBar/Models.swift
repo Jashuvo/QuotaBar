@@ -277,17 +277,47 @@ struct ProviderSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    /// Selects the consistent window percent & countdown according to the user's MenuBarWindowPreference.
+    func menuBarMetric(for pref: MenuBarWindowPreference, now: Date = Date()) -> (used: Double?, countdown: String?) {
+        switch pref {
+        case .fiveHour:
+            if let p = primaryWindow {
+                return (p.effectiveUsedPercent(now: now), p.shortMenuBarCountdown(now: now))
+            }
+            if let s = secondaryWindow {
+                return (s.effectiveUsedPercent(now: now), s.shortMenuBarCountdown(now: now))
+            }
+            return (nil, nil)
+        case .weekly:
+            if let s = secondaryWindow {
+                return (s.effectiveUsedPercent(now: now), s.shortMenuBarCountdown(now: now))
+            }
+            if let p = primaryWindow {
+                return (p.effectiveUsedPercent(now: now), p.shortMenuBarCountdown(now: now))
+            }
+            return (nil, nil)
+        case .bottleneck:
+            let p = primaryWindow?.effectiveUsedPercent(now: now)
+            let s = secondaryWindow?.effectiveUsedPercent(now: now)
+            switch (p, s) {
+            case let (a?, b?):
+                if b > a {
+                    return (b, secondaryWindow?.shortMenuBarCountdown(now: now))
+                }
+                return (a, primaryWindow?.shortMenuBarCountdown(now: now))
+            case let (a?, nil):
+                return (a, primaryWindow?.shortMenuBarCountdown(now: now))
+            case let (nil, b?):
+                return (b, secondaryWindow?.shortMenuBarCountdown(now: now))
+            case (nil, nil):
+                return (nil, nil)
+            }
+        }
+    }
+
     /// Compact reset countdown for the limiting window (or soonest active reset).
     func limitingResetCountdown(now: Date = Date()) -> String? {
-        let p = primaryWindow?.effectiveUsedPercent(now: now) ?? -1
-        let s = secondaryWindow?.effectiveUsedPercent(now: now) ?? -1
-        if s > p, let sec = secondaryWindow?.shortMenuBarCountdown(now: now) {
-            return sec
-        }
-        if let pri = primaryWindow?.shortMenuBarCountdown(now: now) {
-            return pri
-        }
-        return secondaryWindow?.shortMenuBarCountdown(now: now)
+        menuBarMetric(for: .bottleneck, now: now).countdown
     }
 
     var cleanedPlanLabel: String? {
@@ -357,6 +387,22 @@ enum MenuBarDisplayMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+enum MenuBarWindowPreference: String, CaseIterable, Identifiable, Codable, Sendable {
+    case fiveHour = "five_hour"
+    case weekly = "weekly"
+    case bottleneck = "bottleneck"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .fiveHour: return "5-Hour Session"
+        case .weekly: return "Weekly Limit"
+        case .bottleneck: return "Auto (Lowest)"
+        }
+    }
+}
+
 enum ClaudeSourcePreference: String, CaseIterable, Identifiable, Codable, Sendable {
     case auto = "auto"
     case desktopOnly = "desktop"
@@ -375,23 +421,35 @@ enum ClaudeSourcePreference: String, CaseIterable, Identifiable, Codable, Sendab
 
 struct AppSettings: Codable, Equatable {
     var enabledProviders: Set<ProviderID> = Set(ProviderID.allCases)
+    var providerOrder: [ProviderID] = ProviderID.allCases
     var refreshIntervalSeconds: Int = 180
     var displayMode: MenuBarDisplayMode = .swissNative
+    var menuBarWindow: MenuBarWindowPreference = .fiveHour
     var showRemainingInsteadOfUsed: Bool = true
     var showResetCountdownInMenuBar: Bool = true
+    var privacyMode: Bool = false
     var notificationsEnabled: Bool = true
     var compactCards: Bool = false
     var claudeSource: ClaudeSourcePreference = .auto
+
+    var orderedEnabledProviders: [ProviderID] {
+        let base = providerOrder.filter { enabledProviders.contains($0) }
+        let missing = ProviderID.allCases.filter { enabledProviders.contains($0) && !base.contains($0) }
+        return base + missing
+    }
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabledProviders = try c.decodeIfPresent(Set<ProviderID>.self, forKey: .enabledProviders) ?? Set(ProviderID.allCases)
+        providerOrder = try c.decodeIfPresent([ProviderID].self, forKey: .providerOrder) ?? ProviderID.allCases
         refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 180
         displayMode = try c.decodeIfPresent(MenuBarDisplayMode.self, forKey: .displayMode) ?? .swissNative
+        menuBarWindow = try c.decodeIfPresent(MenuBarWindowPreference.self, forKey: .menuBarWindow) ?? .fiveHour
         showRemainingInsteadOfUsed = try c.decodeIfPresent(Bool.self, forKey: .showRemainingInsteadOfUsed) ?? true
         showResetCountdownInMenuBar = try c.decodeIfPresent(Bool.self, forKey: .showResetCountdownInMenuBar) ?? true
+        privacyMode = try c.decodeIfPresent(Bool.self, forKey: .privacyMode) ?? false
         notificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .notificationsEnabled) ?? true
         compactCards = try c.decodeIfPresent(Bool.self, forKey: .compactCards) ?? false
         claudeSource = try c.decodeIfPresent(ClaudeSourcePreference.self, forKey: .claudeSource) ?? .auto

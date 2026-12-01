@@ -150,7 +150,7 @@ struct PopoverView: View {
     private var bentoOverview: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             let now = context.date
-            let enabled = ProviderID.allCases.filter { store.settings.enabledProviders.contains($0) }
+            let enabled = store.settings.orderedEnabledProviders
             let best = store.bestProviderNow
 
             HStack(alignment: .top, spacing: 12) {
@@ -160,6 +160,7 @@ struct PopoverView: View {
                         snapshot: store.snapshots[id],
                         forecast: store.snapshots[id]?.primaryWindow.flatMap { store.paceForecast(for: id, window: $0) },
                         isBestNow: best == id,
+                        bestAlternative: (best != nil && best != id) ? best : nil,
                         otherClaudeAccounts: {
                             let activeEmail = (store.snapshots[id]?.cleanedAccountLabel ?? "")
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -172,6 +173,7 @@ struct PopoverView: View {
                             }
                         }(),
                         showRemaining: store.settings.showRemainingInsteadOfUsed,
+                        privacyMode: store.settings.privacyMode,
                         isRefreshing: store.isRefreshing,
                         now: now,
                         onRefresh: { store.refreshNow() }
@@ -246,12 +248,12 @@ struct PopoverView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Session source")
+                            Text("Menu bar window")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
-                            Picker("Session source", selection: $store.settings.claudeSource) {
-                                ForEach(ClaudeSourcePreference.allCases) { src in
-                                    Text(src.title).tag(src)
+                            Picker("Window", selection: $store.settings.menuBarWindow) {
+                                ForEach(MenuBarWindowPreference.allCases) { win in
+                                    Text(win.title).tag(win)
                                 }
                             }
                             .labelsHidden()
@@ -271,6 +273,19 @@ struct PopoverView: View {
                             .tracking(0.6)
                             .foregroundStyle(.secondary)
 
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Session source")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Picker("Session source", selection: $store.settings.claudeSource) {
+                                ForEach(ClaudeSourcePreference.allCases) { src in
+                                    Text(src.title).tag(src)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                        }
+
                         HStack {
                             Text("Refresh interval")
                                 .font(.system(size: 11.5))
@@ -287,6 +302,7 @@ struct PopoverView: View {
                         }
 
                         alignedSettingToggle("Limit & reset alerts", isOn: $store.settings.notificationsEnabled)
+                        alignedSettingToggle("Privacy mode (mask emails)", isOn: $store.settings.privacyMode)
                         alignedSettingToggle("Launch at Login", isOn: Binding(
                             get: { store.launchAtLogin },
                             set: { store.setLaunchAtLogin($0) }
@@ -410,8 +426,10 @@ private struct ProviderBentoColumn: View {
     let snapshot: ProviderSnapshot?
     let forecast: PaceForecast?
     let isBestNow: Bool
+    let bestAlternative: ProviderID?
     let otherClaudeAccounts: [ClaudeAccountRecord]
     let showRemaining: Bool
+    let privacyMode: Bool
     let isRefreshing: Bool
     let now: Date
     let onRefresh: () -> Void
@@ -538,6 +556,7 @@ private struct ProviderBentoColumn: View {
                             title: shortWindowTitle(weeklyWin.label, fallback: "Weekly"),
                             window: weeklyWin,
                             showRemaining: showRemaining,
+                            dailyBudgetNote: dailySafeBudgetNote(for: weeklyWin, now: now),
                             now: now
                         )
                     }
@@ -545,7 +564,7 @@ private struct ProviderBentoColumn: View {
 
                 Spacer(minLength: 4)
 
-                // Subtle bottom footer inside column
+                // Subtle bottom footer inside column (includes 1-click Switch when maxed)
                 HStack(spacing: 6) {
                     if !otherClaudeAccounts.isEmpty {
                         Button {
@@ -560,6 +579,16 @@ private struct ProviderBentoColumn: View {
                                     .font(.system(size: 7.5, weight: .bold))
                             }
                             .foregroundStyle(provider.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .focusable(false)
+                    } else if bottleneckUsed >= 90, let alt = bestAlternative {
+                        Button {
+                            openMacApp(for: alt)
+                        } label: {
+                            Text("Use \(alt.displayName) ↗")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
                         }
                         .buttonStyle(.plain)
                         .focusable(false)
@@ -587,19 +616,29 @@ private struct ProviderBentoColumn: View {
                 }
 
                 if showAccounts, !otherClaudeAccounts.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
+                    VStack(alignment: .leading, spacing: 5) {
                         ForEach(otherClaudeAccounts.prefix(3)) { acc in
                             let h5 = acc.effectiveFiveHourUsed(now: now).map { showRemaining ? Int((100 - $0).rounded()) : Int($0.rounded()) }
                             let wk = acc.effectiveWeeklyUsed(now: now).map { showRemaining ? Int((100 - $0).rounded()) : Int($0.rounded()) }
-                            HStack(spacing: 4) {
-                                Text(acc.email.split(separator: "@").first.map(String.init) ?? acc.email)
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(.primary.opacity(0.85))
-                                    .lineLimit(1)
-                                Spacer(minLength: 2)
-                                Text("5h \(h5.map { "\($0)%" } ?? "–") · 7d \(wk.map { "\($0)%" } ?? "–")")
-                                    .font(.system(size: 9, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                            let displayName = privacyMode ? "other@example.com" : (acc.email.split(separator: "@").first.map(String.init) ?? acc.email)
+                            let resetNote = secondaryAccountResetNote(for: acc, now: now)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 4) {
+                                    Text(displayName)
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.88))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    Text("5h \(h5.map { "\($0)%" } ?? "–") · 7d \(wk.map { "\($0)%" } ?? "–")")
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                                if let resetNote {
+                                    Text(resetNote)
+                                        .font(.system(size: 8.5))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
                             }
                         }
                     }
@@ -721,9 +760,39 @@ private struct ProviderBentoColumn: View {
     }
 
     private var subtitleText: String {
-        if let account = snapshot?.cleanedAccountLabel { return account }
+        if let account = snapshot?.cleanedAccountLabel {
+            return privacyMode ? "you@example.com" : account
+        }
         if let source = snapshot?.sourceName { return source }
         return "Not connected"
+    }
+
+    private func dailySafeBudgetNote(for weekly: QuotaWindow, now: Date) -> String? {
+        guard let resetsAt = weekly.resetsAt else { return nil }
+        let daysLeft = resetsAt.timeIntervalSince(now) / 86_400.0
+        guard daysLeft >= 0.75 else { return nil }
+        let rem = weekly.remainingPercent(now: now)
+        guard rem >= 2 else { return nil }
+        let perDay = Int((rem / daysLeft).rounded())
+        return "~\(max(1, perDay))%/day"
+    }
+
+    private func secondaryAccountResetNote(for acc: ClaudeAccountRecord, now: Date) -> String? {
+        if let wkReset = acc.weeklyResetsAt, wkReset > now {
+            let tmp = QuotaWindow(label: "Weekly", usedPercent: acc.weeklyUsed ?? 0, resetsAt: wkReset)
+            if let str = tmp.formattedResetCountdown(now: now) {
+                return "Weekly resets \(str)"
+            }
+        }
+        if let h5Reset = acc.fiveHourResetsAt, h5Reset > now {
+            let tmp = QuotaWindow(label: "5-Hour", usedPercent: acc.fiveHourUsed ?? 0, resetsAt: h5Reset)
+            if let str = tmp.formattedResetCountdown(now: now) {
+                return "5h resets \(str)"
+            }
+        }
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .abbreviated
+        return "Seen \(rel.localizedString(for: acc.lastSeenAt, relativeTo: now)) · Switch to refresh"
     }
 
     private func shortWindowTitle(_ raw: String, fallback: String) -> String {
@@ -791,6 +860,7 @@ private struct FuelMetricRow: View {
     let title: String
     let window: QuotaWindow
     let showRemaining: Bool
+    var dailyBudgetNote: String? = nil
     let now: Date
 
     var body: some View {
@@ -826,10 +896,19 @@ private struct FuelMetricRow: View {
             .frame(height: 5.5)
 
             if let reset = window.formattedResetCountdown(now: now) {
-                Text("Resets \(reset)")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    Text("Resets \(reset)")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let dailyBudgetNote {
+                        Spacer(minLength: 2)
+                        Text(dailyBudgetNote)
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
+                    }
+                }
             }
         }
     }

@@ -8,6 +8,41 @@ struct CommandResult: Sendable {
 }
 
 enum ShellRunner {
+    private static let pathLock = NSLock()
+    private static var cachedLoginPath: String?
+    private static var didProbeLoginPath = false
+
+    private static func resolveLoginShellPath() -> String? {
+        let alreadyChecked: (done: Bool, path: String?) = pathLock.withLock { (didProbeLoginPath, cachedLoginPath) }
+        if alreadyChecked.done { return alreadyChecked.path }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = ["-lc", "printf '%s' \"$PATH\""]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        var resolved: String?
+        do {
+            try proc.run()
+            let sem = DispatchSemaphore(value: 0)
+            proc.terminationHandler = { _ in sem.signal() }
+            if sem.wait(timeout: .now() + 2.0) == .timedOut {
+                proc.terminate()
+            } else {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                let str = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let str, !str.isEmpty { resolved = str }
+            }
+        } catch {}
+
+        pathLock.withLock {
+            didProbeLoginPath = true
+            cachedLoginPath = resolved
+        }
+        return resolved
+    }
+
     static var enrichedEnvironment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -35,7 +70,8 @@ enum ShellRunner {
         }
 
         let currentPath = env["PATH"] ?? ""
-        let existingParts = currentPath.split(separator: ":").map(String.init)
+        let loginPath = resolveLoginShellPath() ?? ""
+        let existingParts = (loginPath.split(separator: ":") + currentPath.split(separator: ":")).map(String.init)
         var merged: [String] = []
         var seen = Set<String>()
         for path in existingParts + extraPaths where !path.isEmpty {

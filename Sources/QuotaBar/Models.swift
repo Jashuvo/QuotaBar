@@ -295,8 +295,27 @@ struct ProviderSnapshot: Codable, Equatable, Sendable {
         }
     }
 
-    /// Selects the consistent window percent & countdown according to the user's MenuBarWindowPreference.
+    /// Selects the consistent window percent & countdown according to the user's MenuBarWindowPreference,
+    /// while automatically overriding to the hard-locked window whenever either 5-Hour or Weekly hits 0% left
+    /// so the menu bar never shows a misleading green 100% when the provider is unusable.
     func menuBarMetric(for pref: MenuBarWindowPreference, now: Date = Date()) -> (used: Double?, countdown: String?) {
+        let pUsed = primaryWindow?.effectiveUsedPercent(now: now)
+        let sUsed = secondaryWindow?.effectiveUsedPercent(now: now)
+
+        // Hard-lockout automatic override: if either window is at 0% left (99.5%+ used), surface that lockout
+        if let s = sUsed, s >= 99.5 {
+            if let p = pUsed, p >= 99.5 {
+                // Both maxed: show whichever unlocks later (the true bottleneck)
+                if let pReset = primaryWindow?.resetsAt, let sReset = secondaryWindow?.resetsAt, pReset > sReset {
+                    return (p, primaryWindow?.shortMenuBarCountdown(now: now))
+                }
+            }
+            return (s, secondaryWindow?.shortMenuBarCountdown(now: now))
+        }
+        if let p = pUsed, p >= 99.5 {
+            return (p, primaryWindow?.shortMenuBarCountdown(now: now))
+        }
+
         switch pref {
         case .fiveHour:
             if let p = primaryWindow {
@@ -315,9 +334,7 @@ struct ProviderSnapshot: Codable, Equatable, Sendable {
             }
             return (nil, nil)
         case .bottleneck:
-            let p = primaryWindow?.effectiveUsedPercent(now: now)
-            let s = secondaryWindow?.effectiveUsedPercent(now: now)
-            switch (p, s) {
+            switch (pUsed, sUsed) {
             case let (a?, b?):
                 if b > a {
                     return (b, secondaryWindow?.shortMenuBarCountdown(now: now))

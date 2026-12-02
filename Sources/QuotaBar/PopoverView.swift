@@ -735,12 +735,22 @@ private struct ProviderBentoColumn: View {
             if let snap = snapshot, snap.status == .ok {
                 let primaryWin = snap.primaryWindow
                 let weeklyWin = snap.secondaryWindow
+                let primaryUsed = primaryWin?.effectiveUsedPercent(now: now) ?? 0
+                let weeklyUsed = weeklyWin?.effectiveUsedPercent(now: now) ?? 0
+                let isWeeklyMaxed = weeklyWin != nil && weeklyUsed >= 99.5
+                let isFiveHourMaxed = primaryWin != nil && primaryUsed >= 99.5
                 let bottleneckUsed = snap.bottleneckPercent(now: now) ?? 0
                 let headlineVal = showRemaining ? max(0, 100 - bottleneckUsed) : bottleneckUsed
                 let unitLabel = showRemaining ? "left" : "used"
                 let haloColor = ringGlowColor(for: bottleneckUsed, provider: provider)
                 let captionColor = statusCaptionColor(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast)
-                let captionText = statusCaption(bottleneckUsed: bottleneckUsed, isStale: snap.isCachedStale, forecast: forecast)
+                let captionText = statusCaption(
+                    bottleneckUsed: bottleneckUsed,
+                    isFiveHourMaxed: isFiveHourMaxed,
+                    isWeeklyMaxed: isWeeklyMaxed,
+                    isStale: snap.isCachedStale,
+                    forecast: forecast
+                )
 
                 VStack(spacing: 6) {
                     // Luminous Dual-Ring Precision Gauge
@@ -764,16 +774,28 @@ private struct ProviderBentoColumn: View {
 
                         if let primaryWin {
                             let fill = primaryWin.fillFraction(showRemaining: showRemaining, now: now)
-                            Circle()
-                                .trim(from: 0, to: CGFloat(fill))
-                                .stroke(
-                                    ringStroke(for: primaryWin.effectiveUsedPercent(now: now), provider: provider),
-                                    style: StrokeStyle(lineWidth: 5.4, lineCap: .round)
-                                )
-                                .rotationEffect(.degrees(-90))
-                                .frame(width: 70, height: 70)
-                                .shadow(color: ringGlowColor(for: primaryWin.effectiveUsedPercent(now: now), provider: provider).opacity(0.38), radius: 4, y: 0)
-                                .animation(.spring(response: 0.5, dampingFraction: 0.85), value: fill)
+                            if isWeeklyMaxed {
+                                // Dim outer 5-Hour ring when Weekly is 0% so the gauge never looks full/ready
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(fill))
+                                    .stroke(
+                                        Color.primary.opacity(0.18),
+                                        style: StrokeStyle(lineWidth: 5.4, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 70, height: 70)
+                            } else {
+                                Circle()
+                                    .trim(from: 0, to: CGFloat(fill))
+                                    .stroke(
+                                        ringStroke(for: primaryUsed, provider: provider),
+                                        style: StrokeStyle(lineWidth: 5.4, lineCap: .round)
+                                    )
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 70, height: 70)
+                                    .shadow(color: ringGlowColor(for: primaryUsed, provider: provider).opacity(0.38), radius: 4, y: 0)
+                                    .animation(.spring(response: 0.5, dampingFraction: 0.85), value: fill)
+                            }
                         }
 
                         // Inner track (Weekly)
@@ -786,7 +808,7 @@ private struct ProviderBentoColumn: View {
                             Circle()
                                 .trim(from: 0, to: CGFloat(fill))
                                 .stroke(
-                                    ringStroke(for: weeklyWin.effectiveUsedPercent(now: now), provider: provider).opacity(0.88),
+                                    ringStroke(for: weeklyUsed, provider: provider).opacity(isFiveHourMaxed ? 0.35 : 0.88),
                                     style: StrokeStyle(lineWidth: 4.0, lineCap: .round)
                                 )
                                 .rotationEffect(.degrees(-90))
@@ -844,7 +866,7 @@ private struct ProviderBentoColumn: View {
                         MicroBurnSparkline(
                             samples: sparklineSamples,
                             showRemaining: showRemaining,
-                            color: provider.accentColor
+                            color: isWeeklyMaxed ? UsageLevel.critical.color : provider.accentColor
                         )
                         .frame(height: 16)
                         .padding(.horizontal, 10)
@@ -863,6 +885,7 @@ private struct ProviderBentoColumn: View {
                             title: shortWindowTitle(primaryWin.label, fallback: "5-Hour"),
                             window: primaryWin,
                             showRemaining: showRemaining,
+                            blockedByNote: isWeeklyMaxed ? "Blocked by Weekly" : nil,
                             now: now
                         )
                     }
@@ -1166,7 +1189,15 @@ private struct ProviderBentoColumn: View {
         return provider.accentColor
     }
 
-    private func statusCaption(bottleneckUsed: Double, isStale: Bool, forecast: PaceForecast?) -> String {
+    private func statusCaption(
+        bottleneckUsed: Double,
+        isFiveHourMaxed: Bool,
+        isWeeklyMaxed: Bool,
+        isStale: Bool,
+        forecast: PaceForecast?
+    ) -> String {
+        if isWeeklyMaxed { return "Weekly limit reached" }
+        if isFiveHourMaxed { return "5-Hour limit reached" }
         if bottleneckUsed >= 99.5 { return "Limit reached" }
         if bottleneckUsed >= 90 { return "Nearly maxed" }
         if bottleneckUsed >= 75 { return "Running low" }
@@ -1195,30 +1226,38 @@ private struct FuelMetricRow: View {
     let window: QuotaWindow
     let showRemaining: Bool
     var dailyBudgetNote: String? = nil
+    var blockedByNote: String? = nil
     let now: Date
 
     var body: some View {
-        let fill = window.fillFraction(showRemaining: showRemaining, now: now)
+        let isBlocked = blockedByNote != nil
+        let fill = isBlocked ? 0.0 : window.fillFraction(showRemaining: showRemaining, now: now)
         let pct = window.displayPercent(showRemaining: showRemaining, now: now)
         let level = window.statusLevel(now: now)
         let suffix = showRemaining ? "% left" : "% used"
-        let paceFrac = window.paceMarkerFraction(showRemaining: showRemaining, now: now)
+        let paceFrac = isBlocked ? nil : window.paceMarkerFraction(showRemaining: showRemaining, now: now)
 
         VStack(alignment: .leading, spacing: 3.5) {
             HStack(alignment: .firstTextBaseline) {
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary.opacity(0.86))
+                    .foregroundStyle(isBlocked ? Color.secondary : Color.primary.opacity(0.86))
                 Spacer()
-                Text("\(Int(pct.rounded()))\(suffix)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(level.color)
+                if let blockedByNote {
+                    Text(blockedByNote)
+                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(Int(pct.rounded()))\(suffix)")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(level.color)
+                }
             }
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule(style: .continuous)
-                        .fill(Color.primary.opacity(0.11))
+                        .fill(Color.primary.opacity(isBlocked ? 0.08 : 0.11))
 
                     if fill > 0.01 {
                         Capsule(style: .continuous)

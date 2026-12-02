@@ -655,8 +655,8 @@ private struct ProviderBentoColumn: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: showAccounts ? 6 : 9) {
-            // Identity Row + LIVE / ★ Best micro-badge
-            HStack(spacing: 7) {
+            // Identity Row + LIVE / ★ Best micro-badge (badge sits on title row so email gets full width)
+            HStack(alignment: .top, spacing: 7) {
                 BrandVectorIcon(provider: provider, size: 15, color: provider.accentColor)
                     .frame(width: 24, height: 24)
                     .background(
@@ -667,16 +667,57 @@ private struct ProviderBentoColumn: View {
                                     .stroke(provider.accentColor.opacity(0.28), lineWidth: 0.6)
                             )
                     )
+                    .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 0.5) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     HStack(spacing: 4) {
                         Text(provider.displayName)
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .lineLimit(1)
-                        if isBestNow && isActiveApp {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 8))
-                                .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
+
+                        Spacer(minLength: 2)
+
+                        if isActiveApp {
+                            HStack(spacing: 3.5) {
+                                Circle()
+                                    .fill(provider.accentColor)
+                                    .frame(width: 5, height: 5)
+                                    .shadow(color: provider.accentColor.opacity(0.8), radius: 2.5)
+                                Text("LIVE")
+                                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                                    .tracking(0.4)
+                                    .foregroundStyle(provider.accentColor)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(provider.accentColor.opacity(0.14))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .stroke(provider.accentColor.opacity(0.32), lineWidth: 0.6)
+                                    )
+                            )
+                            .help("\(provider.displayName) is your active app")
+                        } else if isBestNow {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 7.5))
+                                Text("Best")
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            }
+                            .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.13))
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .stroke(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.30), lineWidth: 0.6)
+                                    )
+                            )
+                            .help("Most headroom right now · Press Return to open")
                         }
                     }
 
@@ -685,51 +726,7 @@ private struct ProviderBentoColumn: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                }
-
-                Spacer(minLength: 2)
-
-                if isActiveApp {
-                    HStack(spacing: 3.5) {
-                        Circle()
-                            .fill(provider.accentColor)
-                            .frame(width: 5, height: 5)
-                            .shadow(color: provider.accentColor.opacity(0.8), radius: 2.5)
-                        Text("LIVE")
-                            .font(.system(size: 8, weight: .bold, design: .rounded))
-                            .tracking(0.4)
-                            .foregroundStyle(provider.accentColor)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(provider.accentColor.opacity(0.14))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(provider.accentColor.opacity(0.32), lineWidth: 0.6)
-                            )
-                    )
-                    .help("\(provider.displayName) is your active app")
-                } else if isBestNow {
-                    HStack(spacing: 3) {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 7.5))
-                        Text("Best")
-                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                    }
-                    .foregroundStyle(Color(red: 0.20, green: 0.80, blue: 0.50))
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.13))
-                            .overlay(
-                                Capsule(style: .continuous)
-                                    .stroke(Color(red: 0.20, green: 0.80, blue: 0.50).opacity(0.30), lineWidth: 0.6)
-                            )
-                    )
-                    .help("Most headroom right now · Press Return to open")
+                        .help(subtitleText)
                 }
             }
 

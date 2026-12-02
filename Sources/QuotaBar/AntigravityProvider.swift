@@ -28,13 +28,17 @@ struct AntigravityProvider: Sendable {
 
     func fetch(sourcePreference: ClaudeSourcePreference = .auto) async -> ProviderSnapshot {
         var trace: [String] = []
+        var desktopIdentity: (email: String?, plan: String?) = (nil, nil)
+        var fallbackDesktopSnap: ProviderSnapshot?
 
         // 1. Environment variable override
         if let envAddr = ProcessInfo.processInfo.environment["ANTIGRAVITY_LS_ADDRESS"], !envAddr.isEmpty {
             let envCsrf = ProcessInfo.processInfo.environment["ANTIGRAVITY_CSRF_TOKEN"]
             trace.append("Probing ANTIGRAVITY_LS_ADDRESS=\(envAddr)")
             if let snap = await probeAddress(envAddr, csrfToken: envCsrf, sourceName: "Antigravity LS", trace: &trace) {
-                return snap
+                if hasDistinctFiveHourAndWeekly(snap) { return snap }
+                desktopIdentity = (snap.cleanedAccountLabel ?? desktopIdentity.email, snap.cleanedPlanLabel ?? desktopIdentity.plan)
+                fallbackDesktopSnap = fallbackDesktopSnap ?? snap
             }
         }
 
@@ -49,33 +53,56 @@ struct AntigravityProvider: Sendable {
                 trace.append("\(candidate.kind) (pid \(candidate.pid)): ports \(ports)")
                 for port in ports {
                     if let snap = await probeLanguageServer(port: port, csrfToken: candidate.csrfToken, sourceName: candidate.kind, trace: &trace) {
-                        return snap
+                        // Always capture the live active Desktop email/plan from GetUserStatus
+                        if desktopIdentity.email == nil, let e = snap.cleanedAccountLabel {
+                            desktopIdentity.email = e
+                        }
+                        if desktopIdentity.plan == nil, let p = snap.cleanedPlanLabel {
+                            desktopIdentity.plan = p
+                        }
+                        // If this endpoint gave us true separate 5-Hour + Weekly windows, use it right away.
+                        // Otherwise (GetUserStatus only reports per-model bottleneck), keep looking for CloudCode / agy CLI!
+                        if hasDistinctFiveHourAndWeekly(snap) {
+                            return applyingIdentity(desktopIdentity, to: snap)
+                        }
+                        if fallbackDesktopSnap == nil {
+                            fallbackDesktopSnap = snap
+                        }
+                        break
                     }
                 }
             }
 
             if let stateToken = DesktopStoreReader.readAntigravityStateDBToken(trace: &trace) {
                 if let apiSnap = await fetchCloudCodeQuota(token: stateToken, sourceName: "Antigravity Desktop", trace: &trace) {
-                    return apiSnap
+                    if hasDistinctFiveHourAndWeekly(apiSnap) {
+                        return applyingIdentity(desktopIdentity, to: apiSnap)
+                    }
+                    if fallbackDesktopSnap == nil { fallbackDesktopSnap = apiSnap }
                 }
             }
         }
 
-        // 3. Official Antigravity CLI (`agy -p /usage --output-format json`)
+        // 3. Official Antigravity CLI (`agy -p /usage --output-format json`) — returns true 5-Hour + Weekly buckets
         if sourcePreference == .auto || sourcePreference == .cliOnly {
             if let agyPath = ShellRunner.findExecutable(named: "agy", envOverrideKey: "AGY_PATH") {
                 trace.append("Found agy CLI at \(agyPath)")
-                if let cliSnap = await fetchViaAgyCLI(agyPath: agyPath, trace: &trace) {
-                    return cliSnap
+                if let cliSnap = await fetchViaAgyCLI(agyPath: agyPath, preferredEmail: desktopIdentity.email, trace: &trace) {
+                    return applyingIdentity(desktopIdentity, to: cliSnap)
                 }
             }
         }
 
-        // 5. macOS Keychain (`service: gemini, account: antigravity`) -> Cloud Code quota summary
+        // 4. macOS Keychain (`service: gemini, account: antigravity`) -> Cloud Code quota summary
         if let token = await readAgyKeychainToken(trace: &trace) {
             if let apiSnap = await fetchCloudCodeQuota(token: token, sourceName: "Antigravity Keychain", trace: &trace) {
-                return apiSnap
+                return applyingIdentity(desktopIdentity, to: apiSnap)
             }
+        }
+
+        // 5. If we got a single-window Desktop snapshot earlier and couldn't upgrade it, return it cleanly
+        if let fallbackDesktopSnap {
+            return applyingIdentity(desktopIdentity, to: fallbackDesktopSnap)
         }
 
         let hasAgyCLI = ShellRunner.findExecutable(named: "agy", envOverrideKey: "AGY_PATH") != nil
@@ -261,7 +288,38 @@ struct AntigravityProvider: Sendable {
         return nil
     }
 
-    private func fetchViaAgyCLI(agyPath: String, trace: inout [String]) async -> ProviderSnapshot? {
+    private func hasDistinctFiveHourAndWeekly(_ snap: ProviderSnapshot) -> Bool {
+        guard let p = snap.primaryWindow, let s = snap.secondaryWindow else { return false }
+        let pLower = p.label.lowercased()
+        let sLower = s.label.lowercased()
+        let pIsShort = pLower.contains("5-hour") || pLower.contains("five") || (p.resetsAt.map { $0.timeIntervalSinceNow <= 6.5 * 3600 } ?? false)
+        let sIsLong = sLower.contains("week") || (s.resetsAt.map { $0.timeIntervalSinceNow > 6.5 * 3600 } ?? false)
+        return pIsShort && sIsLong
+    }
+
+    private func applyingIdentity(_ identity: (email: String?, plan: String?), to snap: ProviderSnapshot) -> ProviderSnapshot {
+        let resolvedEmail = identity.email ?? snap.cleanedAccountLabel
+        let resolvedPlan = snap.cleanedPlanLabel ?? identity.plan ?? snap.planLabel
+        if resolvedEmail == snap.accountLabel && resolvedPlan == snap.planLabel {
+            return snap
+        }
+        return ProviderSnapshot(
+            provider: snap.provider,
+            status: snap.status,
+            sourceName: snap.sourceName,
+            accountLabel: resolvedEmail,
+            planLabel: resolvedPlan,
+            primaryWindow: snap.primaryWindow,
+            secondaryWindow: snap.secondaryWindow,
+            extraWindows: snap.extraWindows,
+            statusMessage: snap.statusMessage,
+            diagnosticTrace: snap.diagnosticTrace,
+            updatedAt: snap.updatedAt,
+            isCachedStale: snap.isCachedStale
+        )
+    }
+
+    private func fetchViaAgyCLI(agyPath: String, preferredEmail: String? = nil, trace: inout [String]) async -> ProviderSnapshot? {
         var env = ShellRunner.enrichedEnvironment
         env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         let res = await ShellRunner.run(
@@ -287,7 +345,7 @@ struct AntigravityProvider: Sendable {
             }
         }
         if let snap = parsed {
-            if snap.cleanedAccountLabel != nil {
+            if preferredEmail != nil || snap.cleanedAccountLabel != nil {
                 return snap
             }
             if let cliEmail = await resolveAgyEmail(agyPath: agyPath, env: env) {
@@ -559,7 +617,9 @@ struct AntigravityProvider: Sendable {
             let cleanGroup = groupLabel.replacingOccurrences(of: " models", with: "", options: .caseInsensitive)
                 .trimmingCharacters(in: .whitespaces)
 
-            if windowType.contains("week") || windowType.contains("7d") || windowType.contains("7_day") {
+            let resetIsLong = resetDate.map { $0.timeIntervalSinceNow > 6.5 * 3600 } ?? false
+            let isWeekly = windowType.contains("week") || windowType.contains("7d") || windowType.contains("7_day") || windowType.contains("168") || (windowType.isEmpty && resetIsLong)
+            if isWeekly {
                 weeklyWindows.append(QuotaWindow(label: "Weekly (\(cleanGroup))", usedPercent: pct, resetsAt: resetDate))
             } else {
                 fiveHourWindows.append(QuotaWindow(label: "5-Hour (\(cleanGroup))", usedPercent: pct, resetsAt: resetDate))
@@ -627,32 +687,38 @@ struct AntigravityProvider: Sendable {
             ?? (json["clientModelConfigs"] as? [[String: Any]])
             ?? []
 
-        var modelWindows: [QuotaWindow] = []
+        var shortWindows: [QuotaWindow] = []
+        var longWindows: [QuotaWindow] = []
         for cfg in configs {
             guard let quotaInfo = cfg["quotaInfo"] as? [String: Any] else { continue }
             guard let remaining = quotaInfo["remainingFraction"] as? Double else { continue }
             let label = (cfg["label"] as? String) ?? "Model"
             let usedPercent = (1.0 - min(max(remaining, 0), 1)) * 100.0
             let resetDate = DateParsing.parseFlexibleDate(quotaInfo["resetTime"])
-            modelWindows.append(QuotaWindow(label: label, usedPercent: usedPercent, resetsAt: resetDate))
+            let isLong = resetDate.map { $0.timeIntervalSinceNow > 6.5 * 3600 } ?? false
+            if isLong {
+                longWindows.append(QuotaWindow(label: "Weekly (\(label))", usedPercent: usedPercent, resetsAt: resetDate))
+            } else {
+                shortWindows.append(QuotaWindow(label: "5-Hour (\(label))", usedPercent: usedPercent, resetsAt: resetDate))
+            }
         }
 
-        guard !modelWindows.isEmpty else { return nil }
+        guard !shortWindows.isEmpty || !longWindows.isEmpty else { return nil }
 
-        let sorted = modelWindows.sorted { $0.usedPercent > $1.usedPercent }
-        let primary = sorted.first
-        let secondary = sorted.count > 1 ? sorted[1] : nil
-        let extras = sorted.count > 2 ? Array(sorted.dropFirst(2).prefix(3)) : []
+        let geminiShort = shortWindows.filter { $0.label.lowercased().contains("gemini") }
+        let geminiLong = longWindows.filter { $0.label.lowercased().contains("gemini") }
+        let primary = (geminiShort.isEmpty ? shortWindows : geminiShort).max(by: { $0.usedPercent < $1.usedPercent })
+        let secondary = (geminiLong.isEmpty ? longWindows : geminiLong).max(by: { $0.usedPercent < $1.usedPercent })
 
         return ProviderSnapshot(
             provider: .antigravity,
             status: .ok,
             sourceName: sourceName,
-            accountLabel: email,
+            accountLabel: email ?? DesktopStoreReader.readAntigravityStateDBEmail(),
             planLabel: planName ?? "Antigravity",
             primaryWindow: primary,
             secondaryWindow: secondary,
-            extraWindows: extras,
+            extraWindows: [],
             diagnosticTrace: trace
         )
     }

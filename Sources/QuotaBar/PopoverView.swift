@@ -185,6 +185,8 @@ struct PopoverView: View {
         let activeEmail = (store.snapshots[id]?.cleanedAccountLabel ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
+        // Never misclassify the active account as "+1 other acct" when activeEmail is unknown
+        guard !activeEmail.isEmpty else { return [] }
         var seen = Set<String>()
         return store.accounts(for: id).filter { acc in
             let norm = acc.normalizedEmail

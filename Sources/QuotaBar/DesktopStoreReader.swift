@@ -383,7 +383,7 @@ enum DesktopStoreReader {
         }
         defer { sqlite3_close(db) }
 
-        let sql = "SELECT value FROM ItemTable WHERE lower(key) LIKE '%auth%' OR lower(key) LIKE '%account%' OR lower(key) LIKE '%email%' OR lower(key) LIKE '%user%' LIMIT 30;"
+        let sql = "SELECT value FROM ItemTable WHERE lower(key) LIKE '%auth%' OR lower(key) LIKE '%account%' OR lower(key) LIKE '%email%' OR lower(key) LIKE '%user%' OR lower(key) LIKE '%antigravity%' LIMIT 40;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return [] }
         defer { sqlite3_finalize(stmt) }

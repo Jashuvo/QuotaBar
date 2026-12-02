@@ -275,9 +275,31 @@ final class UsageStore: ObservableObject {
 
             for (id, fresh) in results {
                 if fresh.status == .ok {
-                    self.snapshots[id] = fresh
-                    self.history.record(snapshot: fresh)
-                    self.notifications.evaluate(snapshot: fresh, enabled: self.settings.notificationsEnabled)
+                    // If a CLI source (like `agy -p /usage`) omits the email, carry forward the active account
+                    // so the card header stays populated and HistoryStore updates this account instead of duplicating it.
+                    let resolved: ProviderSnapshot
+                    if fresh.cleanedAccountLabel == nil,
+                       let fallbackEmail = self.snapshots[id]?.cleanedAccountLabel ?? self.history.accounts(for: id).first?.email {
+                        resolved = ProviderSnapshot(
+                            provider: fresh.provider,
+                            status: fresh.status,
+                            sourceName: fresh.sourceName,
+                            accountLabel: fallbackEmail,
+                            planLabel: fresh.planLabel,
+                            primaryWindow: fresh.primaryWindow,
+                            secondaryWindow: fresh.secondaryWindow,
+                            extraWindows: fresh.extraWindows,
+                            statusMessage: fresh.statusMessage,
+                            diagnosticTrace: fresh.diagnosticTrace,
+                            updatedAt: fresh.updatedAt,
+                            isCachedStale: fresh.isCachedStale
+                        )
+                    } else {
+                        resolved = fresh
+                    }
+                    self.snapshots[id] = resolved
+                    self.history.record(snapshot: resolved)
+                    self.notifications.evaluate(snapshot: resolved, enabled: self.settings.notificationsEnabled)
                 } else if let previous = self.snapshots[id], previous.status == .ok,
                           (fresh.status == .degraded || fresh.status == .needsAuth) {
                     self.snapshots[id] = previous.markedStale(
